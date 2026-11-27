@@ -346,7 +346,7 @@ Panel {
               anchors.right: parent.right
               anchors.verticalCenter: parent.verticalCenter
               anchors.margins: Style.space(12)
-              text: "waynergy 가 없거나 waynergy.service 가 설치되지 않았다.\nyay -S waynergy"
+              text: "waynergy-custom 패키지 또는 waynergy.service가 없습니다.\nWaynergy 통합 저장소에서 scripts/install.sh --packages를 실행하세요."
               color: root.dim
               font.family: root.fontFamily
               font.pixelSize: Style.font.body
