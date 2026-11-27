@@ -60,6 +60,7 @@ executable(
   'waynergy-clip-update', 
   'src/clip-update.c', 
   install: true,
+  dependencies: [client_protos, wayland_client],
   include_directories: [include_directories('include')],
 )
 executable(
@@ -77,4 +78,12 @@ install_data(
   'waynergy.desktop',
   install_dir: get_option('datadir') / 'applications',
   rename: meson.project_name() + '.desktop',
+)
+
+executable(
+  'mixed-clipboard-offer',
+  'test/mixed-clipboard-offer.c',
+  build_by_default: false,
+  dependencies: [client_protos, wayland_client],
+  include_directories: [include_directories('include')],
 )

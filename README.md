@@ -351,11 +351,12 @@ Client certificates are now supported as well; simply place the certificate at
 #### Clipboard formats and sizes
 
 Waynergy exchanges UTF-8 text and images with Deskflow. The local clipboard
-uses PNG and the Deskflow wire format uses BMP pixel data (a DIB). On the
-Wayland side, copy from an application that offers PNG to `wl-paste` or use
-`wl-copy --type image/png < screenshot.png`. If an offer also contains text,
-`wl-paste` prefers the text format. PNG transparency is flattened against
-white when sending an image to Deskflow.
+uses PNG and the Deskflow wire format uses BMP pixel data (a DIB). On
+compositors advertising `ext-data-control-v1`, Waynergy prefers PNG when a
+clipboard offer also includes text or HTML. On older compositors the
+`wl-paste` fallback may select text from a mixed offer. Use
+`wl-copy --type image/png < screenshot.png` to offer only PNG.
+PNG transparency is flattened against white when sending an image to Deskflow.
 
 Clipboard transfers are bounded to 32 MiB of serialized data per selection.
 Waynergy also honors a smaller clipboard limit or disabled sharing from the
@@ -363,8 +364,13 @@ server. It accepts Deskflow's 512 KiB data chunks and discards transfers above
 the limit while keeping the connection available for later clipboard and
 input events. `--no-clip` disables both directions.
 
-To check against a real Linux Deskflow server in an isolated session, run
-`python3 test/deskflow-clipboard.py build/waynergy /path/to/deskflow-core`.
+To check against a real Linux Deskflow server in an isolated session, run:
+
+```sh
+meson compile -C build mixed-clipboard-offer
+python3 test/deskflow-clipboard.py build/waynergy /path/to/deskflow-core
+```
+
 The check uses Sway, Xvfb, xclip, xdotool, xkbcli, wl-clipboard and ImageMagick.
 
 #### Pointer bursts

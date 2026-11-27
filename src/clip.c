@@ -105,46 +105,19 @@ bool clipSetupSockets()
 	return true;
 }
 
-/* spawn wl-paste watchers */
+/* Spawn one watcher for each clipboard selection. */
 bool clipSpawnMonitors(void)
 {
-	char *argv_0[] = {
-			"wl-paste",
-			"-n",
-			"-w",
-			"waynergy-clip-update",
-			"c",
-			clipMonitorAddr.sun_path,
-			NULL
-	};
-	char *argv_1[] = {
-			"wl-paste",
-			"-n",
-			"--primary",
-			"-w",
-			"waynergy-clip-update",
-			"p",
-			clipMonitorAddr.sun_path,
-			NULL
-	};
-	char **argv[] = { argv_0, argv_1 };
-	/* wl-paste infers the requested MIME type from stdout's filename.
-	 * Watch helpers use the socket, so logs must not influence selection. */
-	posix_spawn_file_actions_t actions;
-	int error = posix_spawn_file_actions_init(&actions);
-	if (error) {
-		errno = error;
-		logPErr("clipboard watcher file actions");
-		return false;
-	}
-	error = posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0);
-	for (int i = 0; !error && i < 2; ++i)
-		error = posix_spawnp(clipMonitorPid + i, "wl-paste", &actions, NULL, argv[i], environ);
-	posix_spawn_file_actions_destroy(&actions);
-	if (error) {
-		errno = error;
-		logPErr("clipboard watcher spawn");
-		return false;
+	char *selection[] = { "c", "p" };
+	for (int i = 0; i < 2; ++i) {
+		char *argv[] = { "waynergy-clip-update", "--watch", selection[i],
+			clipMonitorAddr.sun_path, NULL };
+		int error = posix_spawnp(clipMonitorPid + i, argv[0], NULL, NULL, argv, environ);
+		if (error) {
+			errno = error;
+			logPErr("clipboard watcher spawn");
+			return false;
+		}
 	}
 	return true;
 }

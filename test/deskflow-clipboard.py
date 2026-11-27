@@ -280,9 +280,16 @@ def run(args, root, stack):
     png, _, rgb = clipboard_image(515, 401)
     png_path = root / "wayland.png"
     png_path.write_bytes(png)
-    with png_path.open("rb") as image:
-        stack.enter_context(process(["wl-copy", "-f", "-t", "image/png"],
-                                    wayland, root / "wl-copy.log", stdin=image))
+    stack.enter_context(process([args.provider, png_path], wayland, root / "image-provider.log"))
+
+    def offers_png_with_text():
+        try:
+            offered = set(output(["wl-paste", "--list-types"], wayland).splitlines())
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            return False
+        return {b"text/x-moz-url", b"text/html", b"image/png"} <= offered
+
+    wait_for(offers_png_with_text, "Wayland provider did not offer HTML, URL and PNG together")
     wait_for(lambda: matches(["wl-paste", "-t", "image/png"], wayland, png),
              "Wayland clipboard provider did not start")
     wait_for(lambda: f"Clipboard data read for c: {len(png)} bytes".encode() in waynergy_log.read_bytes(),
@@ -291,7 +298,7 @@ def run(args, root, stack):
     wait_for(lambda: matches(["xclip", "-selection", "clipboard", "-target", "image/bmp", "-o"],
                              x11, rgb, image=True),
              "Wayland PNG did not reach Deskflow as a bitmap")
-    print("PASS: Waynergy → real Deskflow image, RGB pixels match in both directions")
+    print("PASS: Waynergy → real Deskflow mixed-offer PNG, RGB pixels match in both directions")
     switch("F1")
     local_text = b"Waynergy clipboard regression\n" * 24001
     text_path = root / "wayland.txt"
@@ -313,7 +320,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("waynergy", type=lambda path: Path(path).resolve(strict=True))
     parser.add_argument("deskflow", type=lambda path: Path(path).resolve(strict=True))
+    parser.add_argument("--provider", type=lambda path: Path(path).resolve(strict=True),
+                        help="path to the built mixed clipboard provider")
     args = parser.parse_args()
+    if args.provider is None:
+        args.provider = args.waynergy.with_name("mixed-clipboard-offer")
     with tempfile.TemporaryDirectory(prefix="waynergy-deskflow-") as directory, ExitStack() as stack:
         run(args, Path(directory), stack)
 
