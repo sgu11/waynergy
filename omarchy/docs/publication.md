@@ -21,7 +21,7 @@ and licenses. The Omarchy plugin uses the public ID `sgu11.waynergy`.
 
 The initial public source base was `ad49be7fe8f0347e790aef6c76858dc29ebed3d4`.
 The package has used a pinned, SHA-256-checked public archive since `0.0.17-6`.
-Package `0.0.17-8` pins source commit `72803ef21b1204d9f011fdfa383b9b5c2f61c349`.
+Package `waynergy-custom 0.0.17-9` pins source commit `c21d343e64c408cc31a4f33b49a36e7d1a1a2045`.
 See the [package update procedure](../packaging/waynergy-custom/README.md).
 Preserve the pinned source commit when merging, or update the recipe after a squash/rebase.
 

@@ -2,7 +2,7 @@
 # Build the public fork directly; all behavior changes live in its root source.
 pkgname=waynergy-custom
 pkgver=0.0.17
-pkgrel=8
+pkgrel=9
 pkgdesc="Synergy client for Wayland compositors with Deskflow and Omarchy support"
 arch=(x86_64)
 url="https://github.com/sgu11/waynergy"
@@ -15,10 +15,10 @@ optdepends=(
   'wl-clipboard: Clipboard synchronization support'
   'gnome-session: Idle inhibition for GNOME'
 )
-_commit=72803ef21b1204d9f011fdfa383b9b5c2f61c349
+_commit=c21d343e64c408cc31a4f33b49a36e7d1a1a2045
 source=("waynergy-$_commit.tar.gz::$url/archive/$_commit.tar.gz"
         "verify-fork.sh" "verify-fork.c" "verify-debounce.sh" "verify-debounce.c")
-sha256sums=('da386da247f87047a309416aebf11eaa2c12ee3bd593472e5fdd8c0c589394e9'
+sha256sums=('5eaf7c15ef8de4ad3dacbdf2badac38bd127f8abb581e4aedb62336e28cf33ce'
             'd2e2b6c4ccb183916db0d068fb6029bb605ba20330db99f08c3124473a45afce'
             'e41ebdc0ec6cc99477f240188b88e4245dfb8e7b72460dc4354c0e9091434108'
             '1b062e605db07dc8ac76869d1b6351e5b3a218489a89b1f00e027103f4d44049'

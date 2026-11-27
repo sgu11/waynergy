@@ -130,7 +130,7 @@ installation and approve the printed SHA-256 fingerprint on the server:
 
 The public fork includes upstream `master` through `ad49be7`.
 
-- `waynergy-custom 0.0.17-8` (Deskflow image clipboard, wheel deltas and pointer batching)
+- `waynergy-custom 0.0.17-9` (Deskflow image clipboard, wheel deltas and pointer batching)
 - `wl-clipboard` for clipboard synchronization
 - Wayland `wlr` input backend
 - Deskflow 1.26.0.418 (legacy `Synergy` protocol, also supports `Barrier`) / Synergy 1.8 over port `24800`
