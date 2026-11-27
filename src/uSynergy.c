@@ -434,7 +434,7 @@ static void sReceiveClipboard(uSynergyContext *context, struct sspBuf *msg)
 /**
 @brief Parse a single client message, update state, send callbacks and send replies
 **/
-static void sProcessMessage(uSynergyContext *context, struct sspBuf *msg)
+static void sProcessMessage(uSynergyContext *context, struct sspBuf *msg, bool superseded_motion)
 {
 	// We have a packet!
 	const char *imp;
@@ -621,7 +621,8 @@ static void sProcessMessage(uSynergyContext *context, struct sspBuf *msg)
 			PARSE_ERROR();
 		}
 		//logDbgSyn("DKMV: x %" PRId16 ", y %" PRId16, x, y);
-		sSendMouseMoveCallback(context, false, x, y);
+		if (!superseded_motion)
+			sSendMouseMoveCallback(context, false, x, y);
 	}
 	else if (!strcmp(pkt_id, "DMRM"))
 	{
@@ -930,10 +931,21 @@ static void sUpdateContext(uSynergyContext *context)
 			break;
 
 		struct sspBuf msg = {.data = frame + 4, .pos = 0, .len = packlen};
-		sProcessMessage(context, &msg);
+		consumed += packlen + 4;
+
+		/* An immediately following complete absolute move supersedes this
+		 * coordinate. Keep processing every frame so replies stay ordered. */
+		bool superseded_motion = false;
+		if (packlen >= 8 && received - consumed >= 12 &&
+		    !memcmp(msg.data, "DMMV", 4)) {
+			const uint8_t *next = context->m_receiveBuffer + consumed;
+			uint32_t next_len = sNetToNative32(next);
+			superseded_motion = next_len >= 8 && next_len <= received - consumed - 4 &&
+				!memcmp(next + 4, "DMMV", 4);
+		}
+		sProcessMessage(context, &msg, superseded_motion);
 		if (!context->m_connected)
 			return;
-		consumed += packlen + 4;
 	}
 	if (consumed) {
 		context->m_receiveOfs = received - consumed;

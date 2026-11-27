@@ -160,6 +160,26 @@ def check_protocol(waynergy, env, root):
                 assert [(int(axis), float(pixels), int(steps)) for axis, pixels, steps in events] == [
                     (1, -15, -1), (0, 15, 1), (1, -30, -2), (0, 30, 2),
                 ], events
+                def move(code, x, y):
+                    return code + struct.pack("!hh", x, y)
+
+                send(move(b"DMMV", 10, 20), move(b"DMMV", 30, 40), b"DMDN\x01",
+                     move(b"DMMV", 50, 60), b"DMUP\x01",
+                     move(b"DMRM", 2, 3), move(b"DMRM", 4, 5))
+                assert [receive() for _ in range(7)] == [b"CNOP"] * 7
+                pointer_trace = re.findall(
+                    r"zwlr_virtual_pointer_v1#\d+\.(motion_absolute|motion|button)\(\d+, ([^)]*)\)",
+                    log.read_text(),
+                )
+                assert [(kind, [float(n) for n in args.split(", ")]) for kind, args in pointer_trace] == [
+                    ("motion_absolute", [30, 40, 800, 600]),
+                    ("button", [272, 1]),
+                    ("motion_absolute", [50, 60, 800, 600]),
+                    ("button", [272, 0]),
+                    ("motion", [2, 3]),
+                    ("motion", [4, 5]),
+                ], pointer_trace
+    print("PASS: absolute motion batching preserves button and relative motion order")
     print("PASS: clipboard limit and keepalive recovery, signed wheel steps and focus reset")
 
 

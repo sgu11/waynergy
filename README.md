@@ -367,6 +367,12 @@ To check against a real Linux Deskflow server in an isolated session, run
 `python3 test/deskflow-clipboard.py build/waynergy /path/to/deskflow-core`.
 The check uses Sway, Xvfb, xclip, xdotool, xkbcli, wl-clipboard and ImageMagick.
 
+#### Pointer bursts
+
+When one socket read contains consecutive absolute pointer moves, Waynergy
+applies the final coordinate in that run. Clicks, scrolls and relative motion
+keep their original order, and the client answers each protocol frame.
+
 #### Wheel delta
 
 Each 120 protocol units produces one notch. Multiple notches in a single
