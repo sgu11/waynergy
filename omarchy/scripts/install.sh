@@ -7,7 +7,7 @@ Usage: ./scripts/install.sh --host HOST --name NAME [options]
 
 Options:
   --port PORT       Synergy/Deskflow port (default: 24800)
-  --packages        Build waynergy from the pinned GitHub source (packaging/waynergy-custom) and wl-clipboard
+  --packages        Build waynergy-custom from the pinned GitHub source and install wl-clipboard
   --aur             Install waynergy from AUR instead of the GitHub fork (legacy)
   --wheel-debounce  Build the patched package and use a 100 ms threshold (now part of custom fork)
   --wheel-debounce-ms MS

@@ -47,7 +47,8 @@ the server layout. The default port is `24800`. Without `--enable`, the service
 is installed but remains disabled. The Omarchy panel controls the running
 service and login autostart independently.
 
-`--packages` builds `packaging/waynergy-custom` (`EBAD fix + protocol 1.8 + wheel debounce`).
+`--packages` builds and installs `waynergy-custom` from the pinned source.
+See the [package migration instructions](packaging/waynergy-custom/README.md#move-an-existing-installation-to-waynergy-custom).
 Use `--aur` only to force the legacy unpatched AUR package. For a mouse that
 emits isolated reverse-direction wheel notches, the same fork already contains
 the filter — just set the threshold:
@@ -127,10 +128,9 @@ installation and approve the printed SHA-256 fingerprint on the server:
 
 ## Current source baseline
 
-The public fork includes upstream `master` through `ad49be7`. Package
-`0.0.17-7` adds connection cleanup and screen command fixes.
+The public fork includes upstream `master` through `ad49be7`.
 
-- `waynergy 0.0.17-7` (protocol negotiation, reconnect cleanup, and display geometry protection)
+- `waynergy-custom 0.0.17-8` (Deskflow image clipboard, wheel deltas and pointer batching)
 - `wl-clipboard` for clipboard synchronization
 - Wayland `wlr` input backend
 - Deskflow 1.26.0.418 (legacy `Synergy` protocol, also supports `Barrier`) / Synergy 1.8 over port `24800`

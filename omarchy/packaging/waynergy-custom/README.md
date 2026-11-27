@@ -1,6 +1,6 @@
 # waynergy-custom
 
-Package `0.0.17-8` builds the root C source from
+Package `waynergy-custom 0.0.17-8` builds the root C source from
 [sgu11/waynergy](https://github.com/sgu11/waynergy). `PKGBUILD` pins the full
 source commit and its archive SHA-256. No behavior patches or nested source
 checkout are required.
@@ -39,6 +39,19 @@ cleanup, display geometry and output removal, and wheel debounce regressions.
 They invoke the upstream OS/configuration tests directly to propagate failures.
 Native compositor lock and live Deskflow acceptance require a separate deployment
 check; see [lock-sync.md](../../docs/lock-sync.md).
+
+## Move an existing installation to waynergy-custom
+
+The package name is separate from the AUR `waynergy` package, so AUR updates
+for that name do not replace the fork. The package provides `waynergy` and
+uses the same executables, configuration and systemd user service.
+
+After building, install the regular package with `sudo pacman -U ./waynergy-custom-0.0.17-8-x86_64.pkg.tar.zst`.
+If Pacman reports a conflict with an installed `waynergy` or `waynergy-git`,
+accept its removal in the same transaction. The Omarchy installer
+(`--packages`) uses the same package transaction. Then run
+`systemctl --user try-restart waynergy.service` to apply the new binary if
+Waynergy was running.
 
 ## Update the source
 
