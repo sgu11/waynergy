@@ -86,8 +86,8 @@ typedef void *uSynergyCookie;
 enum uSynergyClipboardFormat
 {
 	USYNERGY_CLIPBOARD_FORMAT_TEXT					= 0,			/* Text format, UTF-8, newline is LF */
-	USYNERGY_CLIPBOARD_FORMAT_BITMAP				= 1,			/* Bitmap format, BMP 24/32bpp, BI_RGB */
-	USYNERGY_CLIPBOARD_FORMAT_HTML					= 2,			/* HTML format, HTML fragment, UTF-8, newline is LF */
+	USYNERGY_CLIPBOARD_FORMAT_BITMAP_LEGACY	= 1,			/* Bitmap format, BMP 24/32bpp, BI_RGB */
+	USYNERGY_CLIPBOARD_FORMAT_BITMAP				= 2,			/* Deskflow bitmap (DIB) */
 };
 
 
@@ -103,8 +103,10 @@ enum uSynergyClipboardFormat
 #define				USYNERGY_IDLE_TIMEOUT			10000			/* Timeout in milliseconds before reconnecting */
 
 #define				USYNERGY_TRACE_BUFFER_SIZE		1024			/* Maximum length of traced message */
-#define				USYNERGY_REPLY_BUFFER_SIZE		1024			/* Maximum size of a reply packet */
-#define				USYNERGY_RECEIVE_BUFFER_SIZE	0xFFFF			/* Maximum size of an incoming packet */
+#define				USYNERGY_REPLY_BUFFER_SIZE		(32 * 1024)	/* Maximum size of a reply packet */
+#define				USYNERGY_RECEIVE_BUFFER_SIZE	(512 * 1024 + 18)	/* Deskflow clipboard chunk plus framing */
+#define USYNERGY_CLIPBOARD_MAX_SIZE (32u * 1024 * 1024)
+#define USYNERGY_CLIPBOARD_FORMAT_HEADER_SIZE 12u
 
 
 
@@ -306,8 +308,9 @@ by the application.
 @param format		Clipboard format
 @param data			Memory area containing the clipboard raw data
 @param size			Size of clipboard data
+@return true if the application published this format, false to try text if available
 **/
-typedef void		(*uSynergyClipboardCallback)(uSynergyCookie cookie, enum uSynergyClipboardId id, enum uSynergyClipboardFormat format, const uint8_t *data, uint32_t size);
+typedef bool		(*uSynergyClipboardCallback)(uSynergyCookie cookie, enum uSynergyClipboardId id, enum uSynergyClipboardFormat format, const uint8_t *data, uint32_t size);
 
 
 #define SYN_DATA_START 1
@@ -319,6 +322,15 @@ typedef void		(*uSynergyClipboardCallback)(uSynergyCookie cookie, enum uSynergyC
 //---------------------------------------------------------------------------------------------------------------------
 
 
+
+struct uSynergyClipboardReceive {
+	unsigned char *data;
+	size_t capacity;
+	size_t size;
+	size_t expected;
+	uint32_t sequence;
+	bool active;
+};
 
 /**
 @brief uSynergy context
@@ -369,8 +381,9 @@ typedef struct uSynergyContext
 	unsigned char* 							m_clipBuf[2]; /* buffers for clipboard data */
 	size_t 							m_clipLen[2]; /* allocated length of clipboard buffers */
 	size_t 							m_clipPos[2]; /* actual length of clipboard buffers */
-	size_t 							m_clipPosExpect[2]; /* expected length of clipboard data */
-	bool 							m_clipInStream[2]; /* whether or not we are currently in a clipboard data stream */
+	struct uSynergyClipboardReceive m_clipReceive[2];
+	size_t m_clipLimit;
+	bool m_clipDisabled;
 	bool 							m_clipGrabbed[2]; /* whether or not we're grabbed -- i.e. obligated to send data on focus loss */
 	bool 							m_clipGrabPending[2]; /* grab happened before we had a sequence number; announce on next screen enter */
 } uSynergyContext;
@@ -425,8 +438,7 @@ extern void		uSynergyUpdate(uSynergyContext *context);
 This function sets new clipboard data and prepares it to be sent to the server
 on screen deactivation. 
 
-Currently there is only support for plaintext, but HTML and image data could be
-supported with some effort.
+The text helper uses format 0. The data variant also accepts Deskflow bitmaps.
 
 @param context		Context to send clipboard data to
 @param id 		Clipboard to send data to
@@ -434,6 +446,8 @@ supported with some effort.
 @param text		Text to set to the clipboard
 **/
 extern void 		uSynergyUpdateClipBuf(uSynergyContext *context, enum uSynergyClipboardId id, uint32_t len, const char *data);
+extern void uSynergyUpdateClipData(uSynergyContext *context, enum uSynergyClipboardId id,
+		uint32_t format, uint32_t len, const void *data);
 
 /**
 @brief Update screen resolution

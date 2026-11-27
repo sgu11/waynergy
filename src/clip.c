@@ -1,4 +1,5 @@
 #include "clip.h"
+#include "clip-image.h"
 #include "wayland.h"
 #include "net.h"
 
@@ -8,6 +9,33 @@ extern char **environ;
 int clipMonitorFd = -1;
 struct sockaddr_un clipMonitorAddr;
 pid_t clipMonitorPid[2];
+
+/* A published PNG may originate from an equivalent but byte-different DIB.
+ * Compare the exact Wayland representation to suppress that watcher echo. */
+static struct {
+	unsigned char *data;
+	size_t size;
+} published_image[2];
+
+static void clipLocalUpdate(enum uSynergyClipboardId id, const unsigned char *data, size_t size)
+{
+	if (published_image[id].data && published_image[id].size == size &&
+	    !memcmp(published_image[id].data, data, size))
+		return;
+
+	free(published_image[id].data);
+	published_image[id].data = NULL;
+	if (clipIsPng(data, size)) {
+		size_t dib_size;
+		unsigned char *dib = clipPngToDib(data, size, &dib_size);
+		if (dib) {
+			uSynergyUpdateClipData(&synContext, id, USYNERGY_CLIPBOARD_FORMAT_BITMAP, dib_size, dib);
+			free(dib);
+		}
+	} else if (!memchr(data, '\0', size)) {
+		uSynergyUpdateClipBuf(&synContext, id, size, (const char *)data);
+	}
+}
 
 /* check for wl-clipboard's presence */
 bool clipHaveWlClipboard(void)
@@ -100,19 +128,23 @@ bool clipSpawnMonitors(void)
 			NULL
 	};
 	char **argv[] = { argv_0, argv_1 };
-	/* kill the other crap on our socket */
-	char *killcmd;
-	int killret;
-	xasprintf(&killcmd, "pkill -f 'wlpaste.*%s'", clipMonitorAddr.sun_path);
-	if ((killret = system(killcmd))) {
-		logWarn("Could not kill lingering wlpaste instances: %d\n", killret);
+	/* wl-paste infers the requested MIME type from stdout's filename.
+	 * Watch helpers use the socket, so logs must not influence selection. */
+	posix_spawn_file_actions_t actions;
+	int error = posix_spawn_file_actions_init(&actions);
+	if (error) {
+		errno = error;
+		logPErr("clipboard watcher file actions");
+		return false;
 	}
-	free(killcmd);
-	for (int i = 0; i < 2; ++i) {
-		if (posix_spawnp(clipMonitorPid + i,"wl-paste",NULL,NULL,argv[i],environ)) {
-			logPErr("spawn");
-			return false;
-		}
+	error = posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0);
+	for (int i = 0; !error && i < 2; ++i)
+		error = posix_spawnp(clipMonitorPid + i, "wl-paste", &actions, NULL, argv[i], environ);
+	posix_spawn_file_actions_destroy(&actions);
+	if (error) {
+		errno = error;
+		logPErr("clipboard watcher spawn");
+		return false;
 	}
 	return true;
 }
@@ -121,7 +153,8 @@ bool clipSpawnMonitors(void)
 void clipMonitorPollProc(struct pollfd *pfd)
 {
 	size_t len;
-	char c_id, *buf = NULL;
+	char c_id;
+	unsigned char *buf = NULL;
 	enum uSynergyClipboardId id;
 	if (pfd->revents & POLLIN) {
 		if (pfd->fd == clipMonitorFd) {
@@ -156,7 +189,11 @@ void clipMonitorPollProc(struct pollfd *pfd)
 				logPErr("Could not read clipboard data length");
 				goto done;
 			}
-			buf = xmalloc(len);
+			if (len > USYNERGY_CLIPBOARD_MAX_SIZE - USYNERGY_CLIPBOARD_FORMAT_HEADER_SIZE)
+				goto done;
+			buf = malloc(len ? len : 1);
+			if (!buf)
+				goto done;
 			if (!read_full(pfd->fd, buf, len, 0)) {
 				logPErr("Could not read clipboard data");
 				goto done;
@@ -169,8 +206,8 @@ void clipMonitorPollProc(struct pollfd *pfd)
 				logErr("Unknown clipboard ID %c", c_id);
 				goto done;
 			}
-			logDbg("Clipboard data read for %c: %zd bytes", c_id, len);
-			uSynergyUpdateClipBuf(&synContext, id , len, buf);
+			logDbg("Clipboard data read for %c: %zu bytes", c_id, len);
+			clipLocalUpdate(id, buf, len);
 done:
 			shutdown(pfd->fd, SHUT_RDWR);
 			close(pfd->fd);
@@ -187,46 +224,52 @@ done:
 
 
 /* set wayland clipboard with wl-copy */
-bool clipWlCopy(enum uSynergyClipboardId id, const unsigned char *data, size_t len)
+bool clipWlCopy(enum uSynergyClipboardId id, enum uSynergyClipboardFormat format,
+		const unsigned char *data, size_t len)
 {
+	unsigned char *png = NULL;
+	char *mime = "text/plain;charset=utf-8";
+	if (format != USYNERGY_CLIPBOARD_FORMAT_TEXT) {
+		png = clipDibToPng(data, len, &len);
+		if (!png)
+			return false;
+		data = png;
+		mime = "image/png";
+	}
+
+	char *argv[] = { "wl-copy", "-f", "--type", mime,
+		id == SYNERGY_CLIPBOARD_SELECTION ? "--primary" : NULL, NULL };
 	pid_t pid;
-	posix_spawn_file_actions_t fa;
-	char *argv_0[] = {
-			"wl-copy",
-			"-f",
-			NULL};
-
-	char *argv_1[] = {
-			"wl-copy",
-			"-f",
-			"--primary",
-			NULL
-		};
-	char **argv[] = {argv_0, argv_1};
-	/* create the pipe we will use to communicate with it */
+	posix_spawn_file_actions_t actions;
 	int fd[2];
-	errno = 0;
-	if (pipe(fd) == -1) {
-		perror("pipe");
-		return false;
+	bool result = false;
+	if (pipe2(fd, O_CLOEXEC) == -1) {
+		logPErr("clipboard pipe");
+		goto done;
 	}
-	posix_spawn_file_actions_init(&fa);
-	posix_spawn_file_actions_adddup2(&fa, fd[0], STDIN_FILENO);
-	posix_spawn_file_actions_addclose(&fa, fd[1]);
-   	/* now we can spawn */
-	errno = 0;
-	if (posix_spawnp(&pid, "wl-copy", &fa, NULL, argv[id], environ)) {
-		logPErr("wl-copy spawn");
-		close(fd[0]);
-		close(fd[1]);
-		posix_spawn_file_actions_destroy(&fa);
-		return false;
+	int error = posix_spawn_file_actions_init(&actions);
+	if (!error) {
+		error = posix_spawn_file_actions_adddup2(&actions, fd[0], STDIN_FILENO);
+		if (!error)
+			error = posix_spawnp(&pid, argv[0], &actions, NULL, argv, environ);
+		posix_spawn_file_actions_destroy(&actions);
 	}
-	posix_spawn_file_actions_destroy(&fa);
 	close(fd[0]);
-	/* write to child process */
-	write_full(fd[1], data, len, 0);
+	if (!error) {
+		result = write_full(fd[1], data, len, 0);
+	} else {
+		errno = error;
+		logPErr("wl-copy spawn");
+	}
 	close(fd[1]);
-	return true;
-}
 
+done:
+	if (result) {
+		free(published_image[id].data);
+		published_image[id].data = png;
+		published_image[id].size = png ? len : 0;
+	} else {
+		free(png);
+	}
+	return result;
+}

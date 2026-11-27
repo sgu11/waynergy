@@ -7,7 +7,7 @@ pkgdesc="Synergy client for Wayland compositors with Deskflow and Omarchy suppor
 arch=(x86_64)
 url="https://github.com/sgu11/waynergy"
 license=('MIT')
-depends=('wayland' 'libxkbcommon' 'libretls')
+depends=('wayland' 'libxkbcommon' 'libretls' 'libpng')
 makedepends=(git meson ninja)
 optdepends=(
   'wl-clipboard: Clipboard synchronization support'

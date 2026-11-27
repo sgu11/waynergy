@@ -260,6 +260,9 @@ void wlKey(struct wlContext *ctx, int key, int id, int state)
 
 void wlInputReleaseAll(struct wlContext *ctx)
 {
+	memset(ctx->wheel_remainder, 0, sizeof(ctx->wheel_remainder));
+	memset(ctx->wheel_last_dir, 0, sizeof(ctx->wheel_last_dir));
+	memset(ctx->wheel_just_reversed, 0, sizeof(ctx->wheel_just_reversed));
 	size_t i;
 	for (i = 0; i < ctx->input.key_press_state_len; ++i) {
 		while (ctx->input.key_press_state[i]) {
@@ -350,9 +353,16 @@ void wlMouseWheel(struct wlContext *ctx, signed short dx, signed short dy)
 		if (wheel_debounce(ctx, 1, dy)) {
 			dy = 0;
 		}
-		if (!(dx || dy)) {
-			return;
-		}
 	}
-	ctx->input.mouse_wheel(&ctx->input, dx, dy);
+	/* One protocol wheel notch is 120 units. Keep the signed partial notch
+	 * separately for each axis until it can be emitted by a backend. */
+	const int units_per_step = 120;
+	int x = ctx->wheel_remainder[0] + dx;
+	int y = ctx->wheel_remainder[1] + dy;
+	ctx->wheel_remainder[0] = x % units_per_step;
+	ctx->wheel_remainder[1] = y % units_per_step;
+	int steps_x = x / units_per_step;
+	int steps_y = y / units_per_step;
+	if (steps_x || steps_y)
+		ctx->input.mouse_wheel(&ctx->input, steps_x, steps_y);
 }

@@ -83,7 +83,7 @@ struct wlInput {
 	void (*mouse_rel_motion)(struct wlInput *, int, int);
 	void (*mouse_motion)(struct wlInput *, int, int);
 	void (*mouse_button)(struct wlInput *, int, int);
-	void (*mouse_wheel)(struct wlInput *, signed short dx, signed short dy);
+	void (*mouse_wheel)(struct wlInput *, int steps_x, int steps_y);
 	void (*key)(struct wlInput *, int, int);
 	bool (*key_map)(struct wlInput *, char *);
 	void (*update_geom)(struct wlInput *);
@@ -131,6 +131,7 @@ struct wlContext {
 	int wheel_last_dir[2];
 	uint32_t wheel_last_ts[2];
 	bool wheel_just_reversed[2];
+	int wheel_remainder[2];
 	//callbacks
 	void (*on_output_update)(struct wlContext *ctx);
 };

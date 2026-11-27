@@ -29,6 +29,7 @@ See [publication notes](omarchy/docs/publication.md) for source provenance.
 * wayland, including wayland-scanner and the base protocols
 * libxkbcommon
 * libtls (either from libressl, or libretls)
+* libpng
 * A compositor making use of [wlroots](https://gitlab.freedesktop.org/wlroots/wlroots), or
 (on an experimental basis) KDE, or (if all else fails) the willingness to run
 questionable networking utilities with the privileges to access /dev/uinput
@@ -347,13 +348,31 @@ verification that it has not changed on subsequent connections.
 Client certificates are now supported as well; simply place the certificate at
 `tls/cert`.
 
-#### wlroots wheel issues
+#### Clipboard formats and sizes
 
-The latest version of wlroots has an issue where discrete axis events are 
-accumulated rather than sent directly; to correct for this the discrete
-parameter is now a multiple of `120` rather than `1`. For sway or wayfire
-users on Linux this is automatically detected and worked around; otherwise,
-the `wlr/wheel_mult` configuration option may be used. 
+Waynergy exchanges UTF-8 text and images with Deskflow. The local clipboard
+uses PNG and the Deskflow wire format uses BMP pixel data (a DIB). On the
+Wayland side, copy from an application that offers PNG to `wl-paste` or use
+`wl-copy --type image/png < screenshot.png`. If an offer also contains text,
+`wl-paste` prefers the text format. PNG transparency is flattened against
+white when sending an image to Deskflow.
+
+Clipboard transfers are bounded to 32 MiB of serialized data per selection.
+Waynergy also honors a smaller clipboard limit or disabled sharing from the
+server. It accepts Deskflow's 512 KiB data chunks and discards transfers above
+the limit while keeping the connection available for later clipboard and
+input events. `--no-clip` disables both directions.
+
+To check against a real Linux Deskflow server in an isolated session, run
+`python3 test/deskflow-clipboard.py build/waynergy /path/to/deskflow-core`.
+The check uses Sway, Xvfb, xclip, xdotool, xkbcli, wl-clipboard and ImageMagick.
+
+#### Wheel delta
+
+Each 120 protocol units produces one notch. Multiple notches in a single
+message retain their magnitude, and signed fractional notches are carried
+independently for both axes until the pointer leaves the client. On wlroots,
+`wlr/wheel_mult` scales the discrete steps reported to the compositor.
 
 #### Wheel direction reversals (encoder bounce)
 

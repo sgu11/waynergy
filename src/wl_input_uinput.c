@@ -64,20 +64,13 @@ static void mouse_button(struct wlInput *input, int button, int state)
 	emit(ui->mouse_fd, EV_SYN, SYN_REPORT, 0);
 }
 
-static void mouse_wheel(struct wlInput *input, signed short dx, signed short dy)
+static void mouse_wheel(struct wlInput *input, int steps_x, int steps_y)
 {
 	struct state_uinput *ui = input->state;
-
-	if (dx < 0) {
-		emit(ui->mouse_fd, EV_REL, REL_HWHEEL, -1);
-	} else if (dx > 0) {
-		emit(ui->mouse_fd, EV_REL, REL_HWHEEL, 1);
-	}
-	if (dy < 0) {
-		emit(ui->mouse_fd, EV_REL, REL_WHEEL, -1);
-	} else if (dy > 0) {
-		emit(ui->mouse_fd, EV_REL, REL_WHEEL, 1);
-	}
+	if (steps_x)
+		emit(ui->mouse_fd, EV_REL, REL_HWHEEL, steps_x);
+	if (steps_y)
+		emit(ui->mouse_fd, EV_REL, REL_WHEEL, steps_y);
 	emit(ui->mouse_fd, EV_SYN, SYN_REPORT, 0);
 }
 

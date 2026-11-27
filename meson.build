@@ -14,6 +14,7 @@ src_c = files(
   'src/wl_input_uinput.c',
   'src/main.c',
   'src/clip.c',
+  'src/clip-image.c',
   'src/config.c',
   'src/net.c',
   'src/os.c',
@@ -27,6 +28,7 @@ src_c = files(
 wayland_client = dependency('wayland-client')
 xkbcommon = dependency('xkbcommon')
 libtls = dependency('libtls')
+libpng = dependency('libpng')
 
 if host_machine.system() == 'linux'
   add_project_arguments('-D_GNU_SOURCE ', language: 'c')
@@ -47,6 +49,7 @@ executable(
   dependencies : [
     client_protos,
     libtls,
+    libpng,
     wayland_client, 
     xkbcommon,
     ver_dep,

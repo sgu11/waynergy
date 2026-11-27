@@ -1,3 +1,4 @@
+#include <limits.h>
 #include "wayland.h"
 #include <stdbool.h>
 #include "log.h"
@@ -65,21 +66,17 @@ static void mouse_button(struct wlInput *input, int button, int state)
 	zwlr_virtual_pointer_v1_frame(wlr->pointer);
 	wlDisplayFlush(input->wl_ctx);
 }
-static void mouse_wheel(struct wlInput *input, signed short dx, signed short dy)
+static void mouse_wheel(struct wlInput *input, int steps_x, int steps_y)
 {
 	struct state_wlr *wlr = input->state;
-	//we are a wheel, after all
-	zwlr_virtual_pointer_v1_axis_source(wlr->pointer, 0);
-	if (dx < 0) {
-		zwlr_virtual_pointer_v1_axis_discrete(wlr->pointer, wlTS(input->wl_ctx), 1, wl_fixed_from_int(15), wlr->wheel_mult);
-	}else if (dx > 0) {
-		zwlr_virtual_pointer_v1_axis_discrete(wlr->pointer, wlTS(input->wl_ctx), 1, wl_fixed_from_int(-15), -1 * wlr->wheel_mult);
-	}
-	if (dy < 0) {
-		zwlr_virtual_pointer_v1_axis_discrete(wlr->pointer, wlTS(input->wl_ctx), 0, wl_fixed_from_int(15), wlr->wheel_mult);
-	} else if (dy > 0) {
-		zwlr_virtual_pointer_v1_axis_discrete(wlr->pointer, wlTS(input->wl_ctx), 0, wl_fixed_from_int(-15), -1 * wlr->wheel_mult);
-	}
+	uint32_t time = wlTS(input->wl_ctx);
+	zwlr_virtual_pointer_v1_axis_source(wlr->pointer, WL_POINTER_AXIS_SOURCE_WHEEL);
+	if (steps_x)
+		zwlr_virtual_pointer_v1_axis_discrete(wlr->pointer, time, WL_POINTER_AXIS_HORIZONTAL_SCROLL,
+			wl_fixed_from_int(-15 * steps_x), -steps_x * wlr->wheel_mult);
+	if (steps_y)
+		zwlr_virtual_pointer_v1_axis_discrete(wlr->pointer, time, WL_POINTER_AXIS_VERTICAL_SCROLL,
+			wl_fixed_from_int(-15 * steps_y), -steps_y * wlr->wheel_mult);
 	zwlr_virtual_pointer_v1_frame(wlr->pointer);
 	wlDisplayFlush(input->wl_ctx);
 }
@@ -101,7 +98,13 @@ bool wlInputInitWlr(struct wlContext *ctx)
 	 * logic shouldn't be needed anymore, but we'll leave it configurable
 	 * just in case */
 	wheel_mult_default = 1;
-	wlr->wheel_mult = configTryLong("wlr/wheel_mult", wheel_mult_default);
+	long wheel_mult = configTryLong("wlr/wheel_mult", wheel_mult_default);
+	/* DMWM uses signed 16-bit deltas, plus up to 119 carried units. */
+	if (wheel_mult < -INT_MAX / 275 || wheel_mult > INT_MAX / 275) {
+		logWarn("Invalid wlr/wheel_mult, using %d", wheel_mult_default);
+		wheel_mult = wheel_mult_default;
+	}
+	wlr->wheel_mult = wheel_mult;
 	logDbg("Using wheel_mult value of %d", wlr->wheel_mult);
 	ctx->input = (struct wlInput) {
 		.state = wlr,

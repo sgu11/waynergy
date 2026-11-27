@@ -35,19 +35,15 @@ static void mouse_button(struct wlInput *input, int button, int state)
 	wlDisplayFlush(input->wl_ctx);
 }
 
-static void mouse_wheel(struct wlInput *input, signed short dx, signed short dy)
+static void mouse_wheel(struct wlInput *input, int steps_x, int steps_y)
 {
 	struct org_kde_kwin_fake_input *fake = input->state;
-	if (dx < 0) {
-		org_kde_kwin_fake_input_axis(fake, 1, wl_fixed_from_int(15));
-	}else if (dx > 0) {
-		org_kde_kwin_fake_input_axis(fake, 1, wl_fixed_from_int(-15));
-	}
-	if (dy < 0) {
-		org_kde_kwin_fake_input_axis(fake, 0, wl_fixed_from_int(15));
-	} else if (dy > 0) {
-		org_kde_kwin_fake_input_axis(fake, 0, wl_fixed_from_int(-15));
-	}
+	if (steps_x)
+		org_kde_kwin_fake_input_axis(fake, WL_POINTER_AXIS_HORIZONTAL_SCROLL,
+			wl_fixed_from_int(-15 * steps_x));
+	if (steps_y)
+		org_kde_kwin_fake_input_axis(fake, WL_POINTER_AXIS_VERTICAL_SCROLL,
+			wl_fixed_from_int(-15 * steps_y));
 	wlDisplayFlush(input->wl_ctx);
 }
 

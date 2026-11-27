@@ -137,11 +137,11 @@ void uSynergyDisconnect(uSynergyContext *context, enum uSynergyError err)
 	context->m_sequenceNumber	= 0;
 	context->m_protocolMinor = USYNERGY_PROTOCOL_MINOR;
 	context->m_lastError = err;
+	context->m_clipLimit = USYNERGY_CLIPBOARD_MAX_SIZE;
+	context->m_clipDisabled = false;
 	for (int id = 0; id < 2; ++id) {
-		if (context->m_clipInStream[id])
-			context->m_clipPos[id] = 0;
-		context->m_clipInStream[id] = false;
-		context->m_clipPosExpect[id] = 0;
+		free(context->m_clipReceive[id].data);
+		context->m_clipReceive[id] = (struct uSynergyClipboardReceive){0};
 		context->m_clipGrabPending[id] = context->m_clipGrabbed[id];
 	}
 }
@@ -242,22 +242,12 @@ static void sSendJoystickCallback(uSynergyContext *context, uint8_t joyNum)
 /**
 @brief Send clipboard data
 **/
-void uSynergySendClipboard(uSynergyContext *context, int id, uint32_t len, const unsigned char *text)
+static bool sSendClipboard(uSynergyContext *context, int id, uint32_t len, const unsigned char *text)
 {
 	char buffer[128];
-	int pos;
-	uint32_t chunk_len;
-	// Calculate maximum size that will fit in a reply packet
-	uint32_t overhead_size =	4 +					/* Message size */
-								4 +					/* Message ID */
-								1 +					/* Clipboard index */
-								4 +					/* Sequence number */
-								4 +					/* Rest of message size (because it's a Synergy string from here on) */
-								4 +					/* Number of clipboard formats */
-								4 +					/* Clipboard format */
-								4;					/* Clipboard data length */
-	uint32_t max_length = USYNERGY_REPLY_BUFFER_SIZE - overhead_size;
-	unsigned char chunk[max_length];
+	uint32_t pos, chunk_len;
+	/* Frame length, command, clipboard ID, sequence, marker, string length. */
+	const uint32_t max_length = USYNERGY_REPLY_BUFFER_SIZE - (4 + 4 + 1 + 4 + 1 + 4);
 
 	// Assemble start packet.
 	sprintf(buffer, "%" PRIu32, len);
@@ -267,22 +257,23 @@ void uSynergySendClipboard(uSynergyContext *context, int id, uint32_t len, const
 	      sAddUInt8(context, SYN_DATA_START) &&
 	      sAddUInt32(context, strlen(buffer)) && 			/* Rest of message size: mark, string size of message */
 	      sAddString(context, buffer))) {
-		REPLY_ERROR();
+		return false;
 	}
-	sSendReply(context);
+	if (!sSendReply(context))
+		return false;
 	// Now we do the chunks.
 	for (pos = 0; pos < len; pos += chunk_len) {
 		chunk_len = ((len - pos) > max_length) ? max_length : len - pos;
-		memmove(chunk, text + pos, chunk_len);
 		if (!(sAddString(context, "DCLP") &&
 		      sAddUInt8(context, id) &&
 		      sAddUInt32(context, context->m_sequenceNumber) &&
 		      sAddUInt8(context, SYN_DATA_CHUNK) &&
 		      sAddUInt32(context, chunk_len) &&
-		      sAddBin(context, chunk, chunk_len))) {
-			REPLY_ERROR();
+		      sAddBin(context, text + pos, chunk_len))) {
+			return false;
 		}
-		sSendReply(context);
+		if (!sSendReply(context))
+			return false;
 	}
 	//And then we're done
 	if (!(sAddString(context, "DCLP") &&
@@ -290,9 +281,9 @@ void uSynergySendClipboard(uSynergyContext *context, int id, uint32_t len, const
 	      sAddUInt32(context, context->m_sequenceNumber) &&
 	      sAddUInt8(context, SYN_DATA_END) &&
 	      sAddUInt32(context, 0))) {
-		REPLY_ERROR();
+		return false;
 	}
-	sSendReply(context);
+	return sSendReply(context);
 }
 
 
@@ -320,6 +311,125 @@ static char *sIsWelcome(struct sspBuf *msg)
 	return NULL;
 }
 
+
+static void sReadClipboardOptions(uSynergyContext *context, struct sspBuf *msg)
+{
+	uint32_t count;
+	if (!sspNetU32(msg, &count) || count % 2 || (msg->len - msg->pos) % 4 ||
+	    count != (msg->len - msg->pos) / 4)
+		return;
+	for (; count; count -= 2) {
+		uint32_t option, value;
+		if (!sspNetU32(msg, &option) || !sspNetU32(msg, &value))
+			return;
+		if (option == 0x434c5053) { /* CLPS */
+			context->m_clipDisabled = value == 0;
+		} else if (option == 0x434c535a) { /* CLSZ, in KiB */
+			context->m_clipLimit = value > INT32_MAX ? 0 :
+				(value >= USYNERGY_CLIPBOARD_MAX_SIZE / 1024
+				 ? USYNERGY_CLIPBOARD_MAX_SIZE : value * 1024);
+		}
+	}
+}
+
+static bool sPublishClipboard(uSynergyContext *context, unsigned char id)
+{
+	struct uSynergyClipboardReceive *rx = &context->m_clipReceive[id];
+	struct sspBuf clipboard = { .data = rx->data, .len = rx->size };
+	uint32_t count;
+	const unsigned char *text = NULL, *bitmap = NULL;
+	uint32_t text_len = 0, bitmap_len = 0, bitmap_format = 0;
+
+	if (!context->m_clipboardCallback || !sspNetU32(&clipboard, &count))
+		return false;
+	for (; count; --count) {
+		uint32_t format, size;
+		if (!sspNetU32(&clipboard, &format) || !sspNetU32(&clipboard, &size) ||
+		    size > clipboard.len - clipboard.pos)
+			return false;
+		if (format == USYNERGY_CLIPBOARD_FORMAT_TEXT) {
+			text = clipboard.data + clipboard.pos;
+			text_len = size;
+		} else if (format == USYNERGY_CLIPBOARD_FORMAT_BITMAP ||
+			   (format == USYNERGY_CLIPBOARD_FORMAT_BITMAP_LEGACY && !bitmap)) {
+			bitmap = clipboard.data + clipboard.pos;
+			bitmap_len = size;
+			bitmap_format = format;
+		}
+		clipboard.pos += size;
+	}
+	if (clipboard.pos != clipboard.len)
+		return false;
+	if (bitmap && context->m_clipboardCallback(context->m_cookie, id, bitmap_format, bitmap, bitmap_len))
+		return true;
+	return text && context->m_clipboardCallback(context->m_cookie, id,
+			USYNERGY_CLIPBOARD_FORMAT_TEXT, text, text_len);
+}
+
+static void sReceiveClipboard(uSynergyContext *context, struct sspBuf *msg)
+{
+	unsigned char id, mark;
+	uint32_t seq, len;
+	if (!(sspUChar(msg, &id) && id < 2 && sspNetU32(msg, &seq) &&
+	      sspUChar(msg, &mark) && sspNetU32(msg, &len)))
+		return;
+
+	struct uSynergyClipboardReceive *rx = &context->m_clipReceive[id];
+	if (context->m_clipDisabled || len != msg->len - msg->pos) {
+		rx->active = false;
+		return;
+	}
+	if (mark == SYN_DATA_START) {
+		rx->active = false;
+		size_t expected = 0;
+		for (size_t i = msg->pos; i < msg->len; ++i) {
+			unsigned char digit = msg->data[i];
+			if (digit < '0' || digit > '9')
+				return;
+			expected = expected * 10 + (digit - '0');
+			if (expected > context->m_clipLimit) {
+				logWarn("Ignoring clipboard transfer above the configured limit");
+				return;
+			}
+		}
+		if (expected < 4 || !context->m_clipboardCallback)
+			return;
+		if (expected > rx->capacity) {
+			unsigned char *data = realloc(rx->data, expected);
+			if (!data)
+				return;
+			rx->data = data;
+			rx->capacity = expected;
+		}
+		rx->expected = expected;
+		rx->size = 0;
+		rx->sequence = seq;
+		rx->active = true;
+		return;
+	}
+	if (!rx->active || seq != rx->sequence)
+		return;
+	if (mark == SYN_DATA_CHUNK && len <= rx->expected - rx->size) {
+		memcpy(rx->data + rx->size, msg->data + msg->pos, len);
+		rx->size += len;
+		return;
+	}
+
+	rx->active = false;
+	if (mark != SYN_DATA_END || len || rx->size != rx->expected ||
+	    rx->size > context->m_clipLimit || !sPublishClipboard(context, id))
+		return;
+
+	unsigned char *old_data = context->m_clipBuf[id];
+	size_t old_capacity = context->m_clipLen[id];
+	context->m_clipBuf[id] = rx->data;
+	context->m_clipLen[id] = rx->capacity;
+	context->m_clipPos[id] = rx->size;
+	rx->data = old_data;
+	rx->capacity = old_capacity;
+	context->m_clipGrabbed[id] = false;
+	context->m_clipGrabPending[id] = false;
+}
 
 /**
 @brief Parse a single client message, update state, send callbacks and send replies
@@ -411,8 +521,8 @@ static void sProcessMessage(uSynergyContext *context, struct sspBuf *msg)
 	}
 	else if (!strcmp(pkt_id, "CROP"))
 	{
-		// Do nothing?
-		//		kMsgCResetOptions	= "CROP"
+		context->m_clipLimit = USYNERGY_CLIPBOARD_MAX_SIZE;
+		context->m_clipDisabled = false;
 		return;
 	}
 	else if (!strcmp(pkt_id, "CINN"))
@@ -432,6 +542,10 @@ static void sProcessMessage(uSynergyContext *context, struct sspBuf *msg)
 		for (int id = 0; id < 2; ++id) {
 			if (context->m_clipGrabPending[id]) {
 				context->m_clipGrabPending[id] = false;
+				if (context->m_clipDisabled || context->m_clipPos[id] > context->m_clipLimit) {
+					context->m_clipGrabbed[id] = false;
+					continue;
+				}
 				if (!(sAddString(context, "CCLP") &&
 				      sAddUInt8(context, id) &&
 				      sAddUInt32(context, context->m_sequenceNumber))) {
@@ -454,7 +568,11 @@ static void sProcessMessage(uSynergyContext *context, struct sspBuf *msg)
 		// Send clipboard data
 		for (int id = 0; id < 2; ++id) {
 			if (context->m_clipGrabbed[id] && !context->m_clipGrabPending[id]) {
-				uSynergySendClipboard(context, id, context->m_clipPos[id], context->m_clipBuf[id]);
+				if (!context->m_clipDisabled && context->m_clipPos[id] <= context->m_clipLimit &&
+				    !sSendClipboard(context, id, context->m_clipPos[id], context->m_clipBuf[id])) {
+					uSynergyDisconnect(context, USYNERGY_ERROR_TIMEOUT);
+					return;
+				}
 				context->m_clipGrabbed[id] = false;
 			}
 		}
@@ -646,8 +764,7 @@ static void sProcessMessage(uSynergyContext *context, struct sspBuf *msg)
 	}
 	else if (!strcmp(pkt_id, "DSOP"))
 	{
-		// Set options
-		//		kMsgDSetOptions		= "DSOP%4I"
+		sReadClipboardOptions(context, msg);
 	}
 	else if (!strcmp(pkt_id, "CALV"))
 	{
@@ -671,7 +788,7 @@ static void sProcessMessage(uSynergyContext *context, struct sspBuf *msg)
 		// 1 uint32_t: sequence number
 		unsigned char id;
 		uint32_t seq;
-		if (!(sspUChar(msg, &id) && sspNetU32(msg, &seq))) {
+		if (!(sspUChar(msg, &id) && id < 2 && sspNetU32(msg, &seq))) {
 			PARSE_ERROR();
 		}
 		/* XXX: I think the sequence number is always zero on receive?*/
@@ -680,86 +797,7 @@ static void sProcessMessage(uSynergyContext *context, struct sspBuf *msg)
 	}
 	else if (!strcmp(pkt_id, "DCLP"))
 	{
-		// Clipboard message
-		//		kMsgDClipboard		= "DCLP%1i%4i%s"
-		//
-		// The clipboard message contains:
-		//		1 uint32:	The size of the message
-		//		4 chars: 	The identifier ("DCLP")
-		//		1 uint8: 	The clipboard index
-		//		1 uint32:	The sequence number. It's zero, because this message is always coming from the server?
-		//		1 uint32:	The total size of the remaining 'string' (as per the Synergy %s string format (which is 1 uint32 for size followed by a char buffer (not necessarily null terminated)).
-		//		1 uint32:	The number of formats present in the message
-		// And then 'number of formats' times the following:
-		//		1 uint32:	The format of the clipboard data
-		//		1 uint32:	The size n of the clipboard data
-		//		n uint8:	The clipboard data
-		unsigned char id, mark;
-		uint32_t seq, len;
-		if (!(sspUChar(msg, &id) &&
-		      sspNetU32(msg, &seq) &&
-		      sspUChar(msg, &mark) &&
-		      sspNetU32(msg, &len))) {
-			PARSE_ERROR();
-		}
-		if (mark ==  SYN_DATA_START) {
-			context->m_clipGrabbed[id] = false;
-			context->m_clipGrabPending[id] = false;
-			context->m_clipInStream[id] = true;
-			context->m_clipPos[id] = 0;
-			char expected_len[len + 1];
-			sspMemMove(expected_len, msg, len);
-			expected_len[len] = '\0';
-			context->m_clipPosExpect[id] = atoi(expected_len);
-			if (context->m_clipPosExpect[id] > context->m_clipLen[id]) {
-				context->m_clipLen[id] = context->m_clipPosExpect[id];
-				context->m_clipBuf[id] = xrealloc(context->m_clipBuf[id], context->m_clipLen[id]);
-			}
-		} else if (mark == SYN_DATA_CHUNK && context->m_clipInStream[id]) {
-			if ((context->m_clipPos[id] + len) > context->m_clipPosExpect[id]) {
-				logErr("Packet too long!");
-				return;
-			}
-			if (!sspMemMove(context->m_clipBuf[id] + context->m_clipPos[id], msg, len)) {
-				PARSE_ERROR();
-			}
-			context->m_clipPos[id] += len;
-		} else if (mark ==  SYN_DATA_END && context->m_clipInStream[id]) {
-			context->m_clipInStream[id] = false;
-			if (context->m_clipPos[id] != context->m_clipPosExpect[id]) {
-				context->m_clipPos[id] = 0;
-				PARSE_ERROR();
-			}
-			struct sspBuf clipmsg = {
-				.data = context->m_clipBuf[id],
-				.pos = 0,
-				.len = context->m_clipPos[id]
-			};
-			uint32_t num_formats, format, size;
-			if (!sspNetU32(&clipmsg, &num_formats)) {
-				PARSE_ERROR();
-			}
-			for (; num_formats; num_formats--)
-			{
-				// Parse clipboard format header
-				if (!(sspNetU32(&clipmsg, &format) &&
-				      sspNetU32(&clipmsg, &size))) {
-					PARSE_ERROR();
-				}
-
-				// Call callback
-				if (context->m_clipboardCallback) {
-					//First check size against buffer
-					if (clipmsg.pos + size > clipmsg.len) {
-						PARSE_ERROR();
-					}
-					context->m_clipboardCallback(context->m_cookie, id, format, clipmsg.data + clipmsg.pos, size);
-				}
-				if (!sspSeek(&clipmsg, size)) {
-					PARSE_ERROR();
-				}
-			}
-		}
+		sReceiveClipboard(context, msg);
 	}
 	else if (!strcmp(pkt_id, "DFTR") || !strcmp(pkt_id, "DDRG"))
 	{
@@ -972,7 +1010,8 @@ void uSynergyUpdate(uSynergyContext *context)
 
 
 /* check all formats in the clipboard message buffer */
-static bool uSynergyClipBufContains(uSynergyContext *context, enum uSynergyClipboardId id, uint32_t len, const char *data)
+static bool uSynergyClipBufContains(uSynergyContext *context, enum uSynergyClipboardId id,
+		uint32_t wanted_format, uint32_t len, const void *data)
 {
 	uint32_t formats, format, flen;
 	struct sspBuf buf = {
@@ -981,8 +1020,6 @@ static bool uSynergyClipBufContains(uSynergyContext *context, enum uSynergyClipb
 		.len = context->m_clipPos[id]
 	};
 	if (!buf.data || !buf.len)
-		return false;
-	if (context->m_clipInStream[id])
 		return false;
 	if (!sspNetU32(&buf, &formats)) {
 		logErr("Clipboard parse error: %d, %d", buf.pos, buf.len);
@@ -995,7 +1032,7 @@ static bool uSynergyClipBufContains(uSynergyContext *context, enum uSynergyClipb
 		payload = buf.pos;
 		if (!sspSeek(&buf, flen))
 			return false;
-		if (format == USYNERGY_CLIPBOARD_FORMAT_TEXT && flen == len &&
+		if (format == wanted_format && flen == len &&
 		    !memcmp(data, buf.data + payload, len))
 			return true;
 	}
@@ -1014,14 +1051,18 @@ static uint8_t *buf_add_int32(uint8_t *buf, uint32_t val)
 /* Update clipboard buffer from local clipboard */
 void uSynergyUpdateClipBuf(uSynergyContext *context, enum uSynergyClipboardId id, uint32_t len, const char *data)
 {
-	/* to prevent feedback loops, check to make sure the data is actually
-	 * different from what we've already got */
-	if (uSynergyClipBufContains(context, id, len, data))
+	uSynergyUpdateClipData(context, id, USYNERGY_CLIPBOARD_FORMAT_TEXT, len, data);
+}
+
+void uSynergyUpdateClipData(uSynergyContext *context, enum uSynergyClipboardId id,
+		uint32_t format, uint32_t len, const void *data)
+{
+	if (context->m_clipDisabled || (uint64_t)len + USYNERGY_CLIPBOARD_FORMAT_HEADER_SIZE > context->m_clipLimit ||
+	    uSynergyClipBufContains(context, id, format, len, data))
 		return;
-	/* grab the clipboard, initialize the buffer */
-	context->m_clipInStream[id] = false;
+
 	context->m_clipGrabbed[id] = true;
-	context->m_clipPos[id] = len + 4 + 4 + 4; //format count, format ID, size, data
+	context->m_clipPos[id] = len + USYNERGY_CLIPBOARD_FORMAT_HEADER_SIZE;
 	if (context->m_clipLen[id] < context->m_clipPos[id]) {
 		context->m_clipLen[id] = context->m_clipPos[id];
 		context->m_clipBuf[id] = xrealloc(context->m_clipBuf[id], context->m_clipLen[id]);
@@ -1029,7 +1070,7 @@ void uSynergyUpdateClipBuf(uSynergyContext *context, enum uSynergyClipboardId id
 	/*populate buffer*/
 	uint8_t *buf = context->m_clipBuf[id];
 	buf = buf_add_int32(buf, 1); //formats
-	buf = buf_add_int32(buf, USYNERGY_CLIPBOARD_FORMAT_TEXT); //type, text only for now
+	buf = buf_add_int32(buf, format);
 	buf = buf_add_int32(buf, len); //length of actual data
 	memmove(buf, data, len);
 	/* Synergy 3 servers reply EBAD to a grab sent before the first screen
