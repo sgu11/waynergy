@@ -88,18 +88,16 @@ have a two-second timeout and the panel bounds the whole status command.
 The panel also exposes a three-value wheel multiplier selector (`×1`, `×2`,
 `×3`). `waynergy-ctl set-wheel-mult` validates the value, preserves the rest
 of `config.ini`, writes a unique timestamped backup, and replaces the setting
-through a same-directory temporary file. Both wheel controls share one file
+through a same-directory temporary file. Both wheel settings share one file
 lock. They use `try-restart` so a running client reloads its settings and a
 stopped client applies them at the next start. If the restart command fails,
 the helper restores the previous file and returns an error. The installer
 defaults to `3`.
 
-The panel's wheel-debounce switch is guarded by a binary capability check. The
-helper looks for the patched binary's debounce log marker, so a stock AUR
-installation cannot appear enabled while silently ignoring the setting. On a
-patched build, enabling preserves the configured threshold (or selects 100 ms
-if it was unset). Disabling writes zero. Both follow the same apply and backup
-path as the multiplier.
+`waynergy-ctl set-wheel-debounce` checks for the patched binary's debounce
+log marker before enabling the filter. On a patched build, enabling preserves
+the configured threshold or selects 100 ms. Disabling writes zero. The command
+uses the same apply and backup path as the multiplier.
 
 ## Custom fork (`packaging/waynergy-custom`)
 

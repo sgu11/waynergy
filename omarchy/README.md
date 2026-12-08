@@ -64,17 +64,13 @@ the filter — just set the threshold:
 `--wheel-debounce` uses the verified 100 ms threshold. Use
 `--wheel-debounce-ms MS` only after measuring receiving-side reversal
 intervals. All wheel-debounce code lives in the root source tree.
+Use `waynergy-ctl set-wheel-debounce on|off` to change the filter on an
+existing installation.
 
 The generated wlr configuration defaults to `wheel_mult=3`. The Omarchy panel
 offers `×1`, `×2`, and `×3`; selecting a value updates only that setting,
 keeps a unique timestamped backup, and briefly restarts an active Waynergy
 service. A stopped service reads the new setting on its next start.
-
-The panel also has a wheel-debounce switch. It is guarded by a binary
-capability check (looks for the debounce log marker), so the stock AUR binary
-leaves it unavailable; the custom fork (`0.0.17-7`) enables it and uses the
-configured positive threshold. Turning the filter off writes zero. Enabling
-from zero selects 100 ms.
 
 The display watcher listens to Hyprland's v2 monitor add/remove events. It
 waits one second for the layout to settle, coalesces repeated notifications,

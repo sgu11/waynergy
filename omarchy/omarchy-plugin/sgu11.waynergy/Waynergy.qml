@@ -42,9 +42,6 @@ Panel {
   readonly property bool svcActive: busyService ? action.value : info.active === true
   readonly property bool connected: !busyService && info.connected === true
   readonly property bool autostart: action && action.kind === "autostart" ? action.value : info.autostart === true
-  readonly property bool debounceSupported: info.wheelDebounceSupported === true
-  readonly property real debounceMs: Number(info.wheelDebounceMs) || 0
-  readonly property bool debounceEnabled: action && action.kind === "debounce" ? action.value : debounceMs > 0
   readonly property string wheelMult: action && action.kind === "wheel" ? action.value : (info.wheelMult || "1")
   readonly property string server: {
     if (info.bluetoothHost) return info.bluetoothHost
@@ -145,18 +142,12 @@ Panel {
     runAction("wheel", value, ["set-wheel-mult", value])
   }
 
-  function toggleDebounce() {
-    if (!debounceSupported) return
-    const enable = !debounceEnabled
-    runAction("debounce", enable, ["set-wheel-debounce", enable ? "on" : "off"])
-  }
-
   function moveCursor(dx, dy) {
     cursorActive = true
     if (dy !== 0) {
-      cursorIndex = Math.max(0, Math.min(4, cursorIndex + dy))
-      if (cursorIndex === 3) wheelChoiceIndex = Math.max(0, ["1", "2", "3"].indexOf(wheelMult))
-    } else if (cursorIndex === 3 && dx !== 0) {
+      cursorIndex = Math.max(0, Math.min(3, cursorIndex + dy))
+      if (cursorIndex === 2) wheelChoiceIndex = Math.max(0, ["1", "2", "3"].indexOf(wheelMult))
+    } else if (cursorIndex === 2 && dx !== 0) {
       wheelChoiceIndex = Math.max(0, Math.min(2, wheelChoiceIndex + dx))
     }
   }
@@ -164,8 +155,7 @@ Panel {
   function activateCursor() {
     if (cursorIndex === 0) toggleService()
     else if (cursorIndex === 1) toggleAutostart()
-    else if (cursorIndex === 2) toggleDebounce()
-    else if (cursorIndex === 3) setWheelMult(String(wheelChoiceIndex + 1))
+    else if (cursorIndex === 2) setWheelMult(String(wheelChoiceIndex + 1))
     else bluetooth.focusConnect()
   }
 
@@ -187,7 +177,6 @@ Panel {
     function refresh(): string { root.refresh(); return "ok" }
     function toggleService(): string { root.toggleService(); return "ok" }
     function toggleAutostart(): string { root.toggleAutostart(); return "ok" }
-    function toggleDebounce(): string { root.toggleDebounce(); return "ok" }
     function setWheelMult(value: string): string { root.setWheelMult(value); return "ok" }
   }
 
@@ -369,28 +358,11 @@ Panel {
             onHovered: function (on) { if (on) { root.cursorActive = true; root.cursorIndex = 1 } }
           }
 
-          Toggle {
-            visible: root.installed
-            width: parent.width
-            label: "휠 디바운스"
-            description: root.debounceSupported
-              ? (root.debounceEnabled
-                  ? "반대 방향 노치 필터 · " + (root.debounceMs > 0 ? root.debounceMs : 100) + " ms"
-                  : "반대 방향 노치 필터 · 꺼짐")
-              : "패치된 waynergy 패키지가 필요합니다"
-            checked: root.debounceEnabled
-            hasCursor: root.cursorActive && root.cursorIndex === 2
-            foreground: root.foreground
-            fontFamily: root.fontFamily
-            onClicked: root.toggleDebounce()
-            onHovered: function (on) { if (on) { root.cursorActive = true; root.cursorIndex = 2 } }
-          }
-
           CursorSurface {
             visible: root.installed
             width: parent.width
             implicitHeight: wheelRow.implicitHeight + Style.spacing.rowPaddingX
-            hasCursor: root.cursorActive && root.cursorIndex === 3
+            hasCursor: root.cursorActive && root.cursorIndex === 2
             foreground: root.foreground
 
             Row {
@@ -420,14 +392,14 @@ Panel {
                   { value: "3", label: "×3", tooltip: "휠 배수를 3으로 설정합니다. 실행 중인 Waynergy가 잠시 재시작됩니다" }
                 ]
                 value: root.wheelMult
-                cursorIndex: root.cursorActive && root.cursorIndex === 3 ? root.wheelChoiceIndex : -1
+                cursorIndex: root.cursorActive && root.cursorIndex === 2 ? root.wheelChoiceIndex : -1
                 foreground: root.foreground
                 fontFamily: root.fontFamily
                 onChanged: function(value) { root.setWheelMult(value) }
                 onHovered: function(index, isHovered) {
                   if (isHovered) {
                     root.cursorActive = true
-                    root.cursorIndex = 3
+                    root.cursorIndex = 2
                     root.wheelChoiceIndex = index
                   }
                 }
@@ -449,7 +421,7 @@ Panel {
             panelOpen: root.opened && root.installed
             currentHost: root.info.bluetoothHost || ""
             locked: root.action !== null
-            hasCursor: root.cursorActive && root.cursorIndex === 4
+            hasCursor: root.cursorActive && root.cursorIndex === 3
             onTransportChanged: root.refresh()
           }
 
@@ -472,10 +444,6 @@ Panel {
             InfoRow {
               label: "서버"
               value: root.server
-            }
-            InfoRow {
-              label: "휠 디바운스"
-            value: root.debounceMs > 0 ? root.debounceMs + " ms" : "꺼짐"
             }
             InfoRow {
               label: "휠 배수"
