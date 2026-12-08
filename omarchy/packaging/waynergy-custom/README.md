@@ -1,16 +1,17 @@
 # waynergy-custom
 
-Package `waynergy-custom 0.0.17-9` builds the root C source from
+Package `waynergy-custom 0.0.17-10` builds the root C source from
 [sgu11/waynergy](https://github.com/sgu11/waynergy). `PKGBUILD` pins the full
 source commit and its archive SHA-256. No behavior patches or nested source
 checkout are required.
 
-This release adds bidirectional Wayland PNG and Deskflow DIB clipboard
-transfers and selects PNG from mixed clipboard offers on compositors with
-ext-data-control-v1. It accepts 512 KiB Deskflow chunks and honors transfer
-limits. It also preserves wheel magnitude and coalesces consecutive absolute
-pointer positions received together. For isolated Deskflow clipboard and input
-verification, see [the client README](../../../README.md).
+This release limits RFCOMM clipboard sharing to 1,024 bytes of UTF-8 plain
+text in either direction. On network connections, Waynergy exchanges Wayland
+PNG and Deskflow DIB clipboard images and prefers PNG in mixed offers on
+compositors with ext-data-control-v1. Waynergy accepts 512 KiB Deskflow chunks
+and honors transfer limits. It preserves wheel magnitude and coalesces
+consecutive absolute pointer positions received together. For isolated
+clipboard and input verification, see [the client README](../../../README.md).
 
 ## Build and verify
 
@@ -47,7 +48,7 @@ The package name is separate from the AUR `waynergy` package, so AUR updates
 for that name do not replace the fork. The package provides `waynergy` and
 uses the same executables, configuration and systemd user service.
 
-After building, install the regular package with `sudo pacman -U ./waynergy-custom-0.0.17-9-x86_64.pkg.tar.zst`.
+After building, install the regular package with `sudo pacman -U ./waynergy-custom-0.0.17-10-x86_64.pkg.tar.zst`.
 If Pacman reports a conflict with an installed `waynergy` or `waynergy-git`,
 accept its removal in the same transaction. The Omarchy installer
 (`--packages`) uses the same package transaction. Then run
