@@ -19,6 +19,10 @@ static struct {
 
 static void clipLocalUpdate(enum uSynergyClipboardId id, const unsigned char *data, size_t size)
 {
+	if (synContext.m_clipTextOnly) {
+		uSynergyUpdateClipBuf(&synContext, id, size, (const char *)data);
+		return;
+	}
 	if (published_image[id].data && published_image[id].size == size &&
 	    !memcmp(published_image[id].data, data, size))
 		return;
@@ -162,6 +166,19 @@ void clipMonitorPollProc(struct pollfd *pfd)
 				logPErr("Could not read clipboard data length");
 				goto done;
 			}
+			if (c_id == 'p') {
+				id = SYNERGY_CLIPBOARD_SELECTION;
+			} else if (c_id == 'c') {
+				id = SYNERGY_CLIPBOARD_CLIPBOARD;
+			} else {
+				logErr("Unknown clipboard ID %c", c_id);
+				goto done;
+			}
+			if (synContext.m_clipTextOnly && len > USYNERGY_RFCOMM_TEXT_BYTES) {
+				logDbg("Discarding local RFCOMM clipboard offer for %c", c_id);
+				uSynergyDiscardLocalClipboard(&synContext, id);
+				goto done;
+			}
 			if (len > USYNERGY_CLIPBOARD_MAX_SIZE - USYNERGY_CLIPBOARD_FORMAT_HEADER_SIZE)
 				goto done;
 			buf = malloc(len ? len : 1);
@@ -169,14 +186,6 @@ void clipMonitorPollProc(struct pollfd *pfd)
 				goto done;
 			if (!read_full(pfd->fd, buf, len, 0)) {
 				logPErr("Could not read clipboard data");
-				goto done;
-			}
-			if (c_id == 'p') {
-				id = SYNERGY_CLIPBOARD_SELECTION;
-			} else if (c_id == 'c') {
-				id = SYNERGY_CLIPBOARD_CLIPBOARD;
-			} else {
-				logErr("Unknown clipboard ID %c", c_id);
 				goto done;
 			}
 			logDbg("Clipboard data read for %c: %zu bytes", c_id, len);

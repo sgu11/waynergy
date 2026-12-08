@@ -55,7 +55,8 @@ static void cancelled(void *data, struct ext_data_control_source_v1 *source)
 
 int main(int argc, char **argv)
 {
-	if (argc != 2)
+	const bool plain = argc == 3 && !strcmp(argv[2], "--plain");
+	if (argc != 2 && !plain)
 		return EXIT_FAILURE;
 	struct wl_display *display = wl_display_connect(NULL);
 	if (!display)
@@ -72,6 +73,8 @@ int main(int argc, char **argv)
 	struct ext_data_control_source_v1 *source = ext_data_control_manager_v1_create_data_source(provider.manager);
 	static const struct ext_data_control_source_v1_listener listener = { send, cancelled };
 	ext_data_control_source_v1_add_listener(source, &listener, &provider);
+	if (plain)
+		ext_data_control_source_v1_offer(source, "text/plain;charset=utf-8");
 	ext_data_control_source_v1_offer(source, "text/x-moz-url");
 	ext_data_control_source_v1_offer(source, "text/html");
 	ext_data_control_source_v1_offer(source, "image/png");

@@ -364,6 +364,13 @@ server. It accepts Deskflow's 512 KiB data chunks and discards transfers above
 the limit while keeping the connection available for later clipboard and
 input events. `--no-clip` disables both directions.
 
+On RFCOMM connections, clipboard sharing accepts nonempty UTF-8 plain text of
+up to 1,024 bytes in either direction. URLs are plain text. A mixed clipboard
+offer can share its plain text, and skipped offers leave the destination
+clipboard intact. The server's sharing setting still applies. Sending local
+text over RFCOMM requires `ext-data-control-v1` or a `wl-paste` fallback that
+reports the selected MIME type through `CLIPBOARD_TYPE`.
+
 To check against a real Linux Deskflow server in an isolated session, run:
 
 ```sh
@@ -372,6 +379,8 @@ python3 test/deskflow-clipboard.py build/waynergy /path/to/deskflow-core
 ```
 
 The check uses Sway, Xvfb, xclip, xdotool, xkbcli, wl-clipboard and ImageMagick.
+For the RFCOMM policy check with an isolated Sway session and mock server, run
+`python3 test/deskflow-clipboard.py build/waynergy --rfcomm-only`.
 
 #### Pointer bursts
 

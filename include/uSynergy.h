@@ -107,6 +107,7 @@ enum uSynergyClipboardFormat
 #define				USYNERGY_RECEIVE_BUFFER_SIZE	(512 * 1024 + 18)	/* Deskflow clipboard chunk plus framing */
 #define USYNERGY_CLIPBOARD_MAX_SIZE (32u * 1024 * 1024)
 #define USYNERGY_CLIPBOARD_FORMAT_HEADER_SIZE 12u
+#define USYNERGY_RFCOMM_TEXT_BYTES 1024u
 
 
 
@@ -384,6 +385,7 @@ typedef struct uSynergyContext
 	struct uSynergyClipboardReceive m_clipReceive[2];
 	size_t m_clipLimit;
 	bool m_clipDisabled;
+	bool m_clipTextOnly;
 	bool 							m_clipGrabbed[2]; /* whether or not we're grabbed -- i.e. obligated to send data on focus loss */
 	bool 							m_clipGrabPending[2]; /* grab happened before we had a sequence number; announce on next screen enter */
 } uSynergyContext;
@@ -448,6 +450,7 @@ The text helper uses format 0. The data variant also accepts Deskflow bitmaps.
 extern void 		uSynergyUpdateClipBuf(uSynergyContext *context, enum uSynergyClipboardId id, uint32_t len, const char *data);
 extern void uSynergyUpdateClipData(uSynergyContext *context, enum uSynergyClipboardId id,
 		uint32_t format, uint32_t len, const void *data);
+extern void uSynergyDiscardLocalClipboard(uSynergyContext *context, enum uSynergyClipboardId id);
 
 /**
 @brief Update screen resolution

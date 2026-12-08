@@ -6,6 +6,7 @@
 #include <sys/un.h>
 #include <unistd.h>
 
+#include "clip-policy.h"
 #include "ext-data-control-v1-client-protocol.h"
 #include "fdio_full.h"
 #include "ssb.h"
@@ -15,20 +16,22 @@
 
 static bool submit(const struct sockaddr_un *address, char selection, const struct ssb *input)
 {
+	const size_t size = input ? input->pos : SIZE_MAX;
 	int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
 	if (fd < 0)
 		return false;
 	bool result = !connect(fd, (const struct sockaddr *)address, sizeof(*address)) &&
 		write_full(fd, &selection, 1, 0) &&
-		write_full(fd, &input->pos, sizeof(input->pos), 0) &&
-		(!input->pos || write_full(fd, input->buf, input->pos, 0));
+		write_full(fd, &size, sizeof(size), 0) &&
+		(!input || !size || write_full(fd, input->buf, size, 0));
 	close(fd);
 	return result;
 }
 
-static bool append(struct ssb *input, const char *data, size_t size)
+static bool append(struct ssb *input, const char *data, size_t size, bool text_only)
 {
-	if (size > CLIPBOARD_LIMIT - input->pos ||
+	const size_t limit = text_only ? USYNERGY_RFCOMM_TEXT_BYTES : CLIPBOARD_LIMIT;
+	if (size > limit - input->pos ||
 	    (size > input->size - input->pos && !ssb_grow_min(input, size)))
 		return false;
 	memcpy(input->buf + input->pos, data, size);
@@ -36,19 +39,32 @@ static bool append(struct ssb *input, const char *data, size_t size)
 	return true;
 }
 
+static int plain_text_rank(const char *mime)
+{
+	if (!mime)
+		return 0;
+	if (!strcmp(mime, "text/plain;charset=utf-8") || !strcmp(mime, "UTF8_STRING"))
+		return 3;
+	return !strcmp(mime, "text/plain") ? 2 : 0;
+}
+
 static bool forward_stdin(const struct sockaddr_un *address, char selection)
 {
+	const bool text_only = clipUseRfcommPolicy();
 	const char *state = getenv("CLIPBOARD_STATE");
 	if (state && strcmp(state, "data"))
-		return true;
+		return !text_only || submit(address, selection, NULL);
+	if (text_only && !plain_text_rank(getenv("CLIPBOARD_TYPE")))
+		return submit(address, selection, NULL);
 
 	struct ssb input = {0};
 	char chunk[8192];
 	size_t count;
 	bool ok = true;
 	while (ok && (count = fread(chunk, 1, sizeof(chunk), stdin)))
-		ok = append(&input, chunk, count);
-	ok = ok && !ferror(stdin) && submit(address, selection, &input);
+		ok = append(&input, chunk, count, text_only);
+	ok = ok && !ferror(stdin);
+	ok = ok ? submit(address, selection, &input) : text_only && submit(address, selection, NULL);
 	ssb_free(&input);
 	return ok;
 }
@@ -62,12 +78,14 @@ struct watcher {
 	struct ssb input;
 	int transfer;
 	bool finished;
+	bool text_only;
 };
 
 struct offer_types {
 	char *mime;
 	int rank;
 	bool sensitive;
+	bool text_only;
 };
 
 static void offered_type(void *data, struct ext_data_control_offer_v1 *offer, const char *mime)
@@ -78,14 +96,11 @@ static void offered_type(void *data, struct ext_data_control_offer_v1 *offer, co
 		return;
 	}
 
-	int rank = 0;
-	if (!strcmp(mime, "image/png"))
+	int rank = plain_text_rank(mime);
+	if (!types->text_only && !strcmp(mime, "image/png"))
 		rank = 4;
-	else if (!strcmp(mime, "text/plain;charset=utf-8") || !strcmp(mime, "UTF8_STRING"))
-		rank = 3;
-	else if (!strcmp(mime, "text/plain"))
-		rank = 2;
-	else if (!strncmp(mime, "text/", 5) || !strcmp(mime, "TEXT") || !strcmp(mime, "STRING"))
+	else if (!rank && !types->text_only &&
+		 (!strncmp(mime, "text/", 5) || !strcmp(mime, "TEXT") || !strcmp(mime, "STRING")))
 		rank = 1;
 	if (rank > types->rank) {
 		char *copy = strdup(mime);
@@ -113,9 +128,12 @@ static void new_offer(void *data, struct ext_data_control_device_v1 *device,
 		struct ext_data_control_offer_v1 *offer)
 {
 	static const struct ext_data_control_offer_v1_listener listener = { .offer = offered_type };
+	const struct watcher *watch = data;
 	struct offer_types *types = calloc(1, sizeof(*types));
-	if (types)
+	if (types) {
+		types->text_only = watch->text_only;
 		ext_data_control_offer_v1_add_listener(offer, &listener, types);
+	}
 }
 
 static void close_transfer(struct watcher *watch)
@@ -135,10 +153,9 @@ static void accept_offer(struct watcher *watch, struct ext_data_control_offer_v1
 	close_transfer(watch);
 	destroy_offer(watch->current);
 	watch->current = offer;
-	if (!offer)
-		return;
-
-	struct offer_types *types = ext_data_control_offer_v1_get_user_data(offer);
+	if (watch->text_only)
+		submit(watch->address, watch->selection, NULL);
+	struct offer_types *types = offer ? ext_data_control_offer_v1_get_user_data(offer) : NULL;
 	if (!types || types->sensitive || !types->mime)
 		return;
 
@@ -190,7 +207,7 @@ static void read_transfer(struct watcher *watch)
 {
 	char chunk[8192];
 	ssize_t count = read(watch->transfer, chunk, sizeof(chunk));
-	if (count > 0 && append(&watch->input, chunk, count))
+	if (count > 0 && append(&watch->input, chunk, count, watch->text_only))
 		return;
 	if (count < 0 && (errno == EAGAIN || errno == EINTR))
 		return;
@@ -199,6 +216,8 @@ static void read_transfer(struct watcher *watch)
 		struct offer_types *types = ext_data_control_offer_v1_get_user_data(watch->current);
 		if (watch->input.pos || types->rank != 4)
 			submit(watch->address, watch->selection, &watch->input);
+	} else if (watch->text_only) {
+		submit(watch->address, watch->selection, NULL);
 	}
 	close_transfer(watch);
 }
@@ -208,7 +227,8 @@ static bool watch_selection(const struct sockaddr_un *address, char selection)
 	struct wl_display *display = wl_display_connect(NULL);
 	if (!display)
 		return false;
-	struct watcher watch = { .address = address, .selection = selection, .transfer = -1 };
+	struct watcher watch = { .address = address, .selection = selection, .transfer = -1,
+		.text_only = clipUseRfcommPolicy() };
 	static const struct wl_registry_listener registry_listener = { global, global_remove };
 	struct wl_registry *registry = wl_display_get_registry(display);
 	wl_registry_add_listener(registry, &registry_listener, &watch);

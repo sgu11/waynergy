@@ -14,6 +14,7 @@
 #include "wayland.h"
 #include "config.h"
 #include "clip.h"
+#include "clip-policy.h"
 #include "log.h"
 #include "sig.h"
 #include "ver.h"
@@ -200,6 +201,7 @@ int main(int argc, char **argv)
 	}
 
 	uSynergyInit(&synContext);
+	synContext.m_clipTextOnly = clipUseRfcommPolicy();
 	/* figure out whether we need to override the configuration path */
 	osConfigPathOverride = getenv("WAYNERGY_CONF_PATH");
 	/*Intialize INI configuration*/

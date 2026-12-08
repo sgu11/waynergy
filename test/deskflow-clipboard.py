@@ -183,6 +183,106 @@ def check_protocol(waynergy, env, root):
     print("PASS: clipboard limit and keepalive recovery, signed wheel steps and focus reset")
 
 
+def check_rfcomm_clipboard(args, env, root, stack):
+    log = root / "rfcomm-clipboard.log"
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        listener.settimeout(5)
+        port = str(listener.getsockname()[1])
+        profile = dict(env, WAYNERGY_RFCOMM_ARGS=f"-c 127.0.0.1 -p {port} -E")
+        with process([args.waynergy, "-c", "127.0.0.1", "-p", port, "-N", "rfcomm-test",
+                      "-E", "-b", "wlr", "-L", "debug"], profile, log):
+            peer, _ = listener.accept()
+            with peer, peer.makefile("rb") as stream:
+                peer.settimeout(5)
+
+                def send(*messages):
+                    peer.sendall(b"".join(struct.pack("!I", len(body)) + body for body in messages))
+
+                def receive():
+                    size, = struct.unpack("!I", stream.read(4))
+                    return stream.read(size)
+
+                def options(enabled):
+                    send(b"DSOP" + struct.pack("!I4sI4sI", 4, b"CLPS", enabled, b"CLSZ", 2))
+                    assert receive() == b"CNOP"
+
+                def clipboard(payload, format_id=0):
+                    data = struct.pack("!III", 1, format_id, len(payload)) + payload
+
+                    def marker(kind, payload):
+                        return b"DCLP" + struct.pack("!BIBI", 0, 0, kind, len(payload)) + payload
+
+                    send(marker(1, str(len(data)).encode()), marker(2, data), marker(3, b""))
+                    assert [receive() for _ in range(3)] == [b"CNOP"] * 3
+
+                def begin(sequence):
+                    send(b"CINN" + struct.pack("!hhIH", 0, 0, sequence, 0))
+                    assert receive() == b"CNOP"
+
+                def await_offer(message, baseline):
+                    wait_for(lambda: log.read_bytes().count(message) > baseline, message.decode())
+
+                paste = ["wl-paste", "-n", "-t", "text/plain;charset=utf-8"]
+                copy = ["wl-copy", "-t", "text/plain;charset=utf-8"]
+                send(b"Deskflow" + struct.pack("!HH", 1, 8))
+                assert receive().startswith(b"Deskflow")
+                send(b"QINF")
+                assert receive().startswith(b"DINF")
+                send(b"CIAK")
+                options(True)
+                boundary = b"https://example.invalid/" + b"x" * (1024 - len(b"https://example.invalid/") - 3) + "한".encode()
+                assert len(boundary) == 1024
+                clipboard(boundary)
+                wait_for(lambda: matches(paste, env, boundary), "1,024-byte incoming text did not arrive")
+                clipboard(boundary + b"X")
+                clipboard(b"small bitmap", 2)
+                assert matches(paste, env, boundary), "Rejected incoming items changed clipboard"
+
+                begin(1)
+                pending = b"Short text pending transmission"
+                marker = f"Clipboard data read for c: {len(pending)} bytes".encode()
+                before = log.read_bytes().count(marker)
+                output(copy, env, pending)
+                await_offer(marker, before)
+                discard = b"Discarding local RFCOMM clipboard offer for c"
+                before = log.read_bytes().count(discard)
+                output(copy, env, boundary + b"X")
+                await_offer(discard, before)
+                send(b"COUT")
+                assert receive() == b"CNOP", "Oversize offer sent the previous text"
+
+                begin(2)
+                png, _, _ = clipboard_image(8, 8)
+                picture = root / "mixed-offer.png"
+                picture.write_bytes(png)
+                url = b"https://example.invalid/clipboard"
+                marker = f"Clipboard data read for c: {len(url)} bytes".encode()
+                before = log.read_bytes().count(marker)
+                stack.enter_context(process([args.provider, picture, "--plain"], env, root / "mixed-rfcomm.log"))
+                await_offer(marker, before)
+                send(b"COUT")
+                assert receive() == b"CCLP" + struct.pack("!BI", 0, 2)
+                start, data, end = [receive() for _ in range(3)]
+                assert start[:10] == b"DCLP" + struct.pack("!BIB", 0, 2, 1)
+                assert data[14:] == struct.pack("!III", 1, 0, len(url)) + url
+                assert end[:10] == b"DCLP" + struct.pack("!BIB", 0, 2, 3)
+                assert receive() == b"CNOP"
+
+                options(False)
+                begin(3)
+                marker = f"Clipboard data read for c: {len(pending)} bytes".encode()
+                before = log.read_bytes().count(marker)
+                output(copy, env, pending)
+                await_offer(marker, before)
+                send(b"COUT")
+                assert receive() == b"CNOP", "Server sharing OFF allowed an upload"
+                clipboard(b"Sharing disabled")
+                assert matches(paste, env, pending)
+    print("PASS: RFCOMM permits 1,024-byte UTF-8, skips image and oversize, and honors sharing OFF")
+
+
 def run(args, root, stack):
     runtime = root / "runtime"
     runtime.mkdir(mode=0o700)
@@ -209,6 +309,10 @@ def run(args, root, stack):
     (waynergy_config / "xkb_keymap").write_bytes(
         output(["xkbcli", "compile-keymap", "--layout", "us"], wayland))
     wayland["WAYNERGY_CONF_PATH"] = str(waynergy_config)
+
+    if args.rfcomm_only:
+        check_rfcomm_clipboard(args, wayland, root, stack)
+        return
 
     check_protocol(args.waynergy, wayland, root)
     output(["wl-copy", "--clear"], wayland)
@@ -319,10 +423,13 @@ def run(args, root, stack):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("waynergy", type=lambda path: Path(path).resolve(strict=True))
-    parser.add_argument("deskflow", type=lambda path: Path(path).resolve(strict=True))
+    parser.add_argument("deskflow", nargs="?", type=lambda path: Path(path).resolve(strict=True))
+    parser.add_argument("--rfcomm-only", action="store_true", help="test the RFCOMM Waynergy policy in isolated Sway")
     parser.add_argument("--provider", type=lambda path: Path(path).resolve(strict=True),
                         help="path to the built mixed clipboard provider")
     args = parser.parse_args()
+    if args.deskflow is None and not args.rfcomm_only:
+        parser.error("the Deskflow binary is required for the ordinary network test")
     if args.provider is None:
         args.provider = args.waynergy.with_name("mixed-clipboard-offer")
     with tempfile.TemporaryDirectory(prefix="waynergy-deskflow-") as directory, ExitStack() as stack:

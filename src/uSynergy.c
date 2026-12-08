@@ -242,6 +242,12 @@ static void sSendJoystickCallback(uSynergyContext *context, uint8_t joyNum)
 /**
 @brief Send clipboard data
 **/
+static bool sSendClipboardGrab(uSynergyContext *context, int id)
+{
+	return sAddString(context, "CCLP") && sAddUInt8(context, id) &&
+	       sAddUInt32(context, context->m_sequenceNumber) && sSendReply(context);
+}
+
 static bool sSendClipboard(uSynergyContext *context, int id, uint32_t len, const unsigned char *text)
 {
 	char buffer[128];
@@ -332,6 +338,38 @@ static void sReadClipboardOptions(uSynergyContext *context, struct sspBuf *msg)
 	}
 }
 
+static size_t sClipboardWireLimit(const uSynergyContext *context)
+{
+	const size_t wire = USYNERGY_RFCOMM_TEXT_BYTES + USYNERGY_CLIPBOARD_FORMAT_HEADER_SIZE;
+	return context->m_clipTextOnly && wire < context->m_clipLimit ? wire : context->m_clipLimit;
+}
+
+static bool sValidClipboardText(const unsigned char *data, size_t size)
+{
+	if (!size || size > USYNERGY_RFCOMM_TEXT_BYTES)
+		return false;
+	while (size) {
+		unsigned char lead = *data++;
+		--size;
+		if (!lead)
+			return false;
+		if (lead < 0x80)
+			continue;
+		if (lead < 0xc2 || lead > 0xf4)
+			return false;
+		size_t tails = lead < 0xe0 ? 1 : lead < 0xf0 ? 2 : 3;
+		if (tails > size || (lead == 0xe0 && *data < 0xa0) ||
+		    (lead == 0xed && *data > 0x9f) || (lead == 0xf0 && *data < 0x90) ||
+		    (lead == 0xf4 && *data > 0x8f))
+			return false;
+		size -= tails;
+		while (tails--)
+			if ((*data++ & 0xc0) != 0x80)
+				return false;
+	}
+	return true;
+}
+
 static bool sPublishClipboard(uSynergyContext *context, unsigned char id)
 {
 	struct uSynergyClipboardReceive *rx = &context->m_clipReceive[id];
@@ -360,6 +398,10 @@ static bool sPublishClipboard(uSynergyContext *context, unsigned char id)
 	}
 	if (clipboard.pos != clipboard.len)
 		return false;
+	if (context->m_clipTextOnly) {
+		return text && sValidClipboardText(text, text_len) &&
+		       context->m_clipboardCallback(context->m_cookie, id, USYNERGY_CLIPBOARD_FORMAT_TEXT, text, text_len);
+	}
 	if (bitmap && context->m_clipboardCallback(context->m_cookie, id, bitmap_format, bitmap, bitmap_len))
 		return true;
 	return text && context->m_clipboardCallback(context->m_cookie, id,
@@ -387,7 +429,7 @@ static void sReceiveClipboard(uSynergyContext *context, struct sspBuf *msg)
 			if (digit < '0' || digit > '9')
 				return;
 			expected = expected * 10 + (digit - '0');
-			if (expected > context->m_clipLimit) {
+			if (expected > sClipboardWireLimit(context)) {
 				logWarn("Ignoring clipboard transfer above the configured limit");
 				return;
 			}
@@ -417,7 +459,7 @@ static void sReceiveClipboard(uSynergyContext *context, struct sspBuf *msg)
 
 	rx->active = false;
 	if (mark != SYN_DATA_END || len || rx->size != rx->expected ||
-	    rx->size > context->m_clipLimit || !sPublishClipboard(context, id))
+	    rx->size > sClipboardWireLimit(context) || !sPublishClipboard(context, id))
 		return;
 
 	unsigned char *old_data = context->m_clipBuf[id];
@@ -540,7 +582,7 @@ static void sProcessMessage(uSynergyContext *context, struct sspBuf *msg, bool s
 		/* announce any clipboard grab that was deferred for lack of a
 		 * sequence number */
 		for (int id = 0; id < 2; ++id) {
-			if (context->m_clipGrabPending[id]) {
+			if (context->m_clipGrabPending[id] && !context->m_clipTextOnly) {
 				context->m_clipGrabPending[id] = false;
 				if (context->m_clipDisabled || context->m_clipPos[id] > context->m_clipLimit) {
 					context->m_clipGrabbed[id] = false;
@@ -567,13 +609,16 @@ static void sProcessMessage(uSynergyContext *context, struct sspBuf *msg, bool s
 
 		// Send clipboard data
 		for (int id = 0; id < 2; ++id) {
-			if (context->m_clipGrabbed[id] && !context->m_clipGrabPending[id]) {
-				if (!context->m_clipDisabled && context->m_clipPos[id] <= context->m_clipLimit &&
-				    !sSendClipboard(context, id, context->m_clipPos[id], context->m_clipBuf[id])) {
+			if (context->m_clipGrabbed[id] && (!context->m_clipGrabPending[id] || context->m_clipTextOnly)) {
+				if (!context->m_clipDisabled && (!context->m_clipTextOnly || context->m_sequenceNumber) &&
+				    context->m_clipPos[id] <= sClipboardWireLimit(context) &&
+				    ((context->m_clipGrabPending[id] && !sSendClipboardGrab(context, id)) ||
+				     !sSendClipboard(context, id, context->m_clipPos[id], context->m_clipBuf[id]))) {
 					uSynergyDisconnect(context, USYNERGY_ERROR_TIMEOUT);
 					return;
 				}
 				context->m_clipGrabbed[id] = false;
+				context->m_clipGrabPending[id] = false;
 			}
 		}
 
@@ -1066,11 +1111,25 @@ void uSynergyUpdateClipBuf(uSynergyContext *context, enum uSynergyClipboardId id
 	uSynergyUpdateClipData(context, id, USYNERGY_CLIPBOARD_FORMAT_TEXT, len, data);
 }
 
+void uSynergyDiscardLocalClipboard(uSynergyContext *context, enum uSynergyClipboardId id)
+{
+	/* Keep the last received value for watcher-echo detection. */
+	if (context->m_clipGrabbed[id])
+		context->m_clipPos[id] = 0;
+	context->m_clipGrabbed[id] = false;
+	context->m_clipGrabPending[id] = false;
+}
+
 void uSynergyUpdateClipData(uSynergyContext *context, enum uSynergyClipboardId id,
 		uint32_t format, uint32_t len, const void *data)
 {
-	if (context->m_clipDisabled || (uint64_t)len + USYNERGY_CLIPBOARD_FORMAT_HEADER_SIZE > context->m_clipLimit ||
-	    uSynergyClipBufContains(context, id, format, len, data))
+	const bool exceeds_limit = (uint64_t)len + USYNERGY_CLIPBOARD_FORMAT_HEADER_SIZE > sClipboardWireLimit(context);
+	if (context->m_clipTextOnly && (context->m_clipDisabled || exceeds_limit ||
+	    format != USYNERGY_CLIPBOARD_FORMAT_TEXT || !sValidClipboardText(data, len))) {
+		uSynergyDiscardLocalClipboard(context, id);
+		return;
+	}
+	if (context->m_clipDisabled || exceeds_limit || uSynergyClipBufContains(context, id, format, len, data))
 		return;
 
 	context->m_clipGrabbed[id] = true;
@@ -1087,7 +1146,7 @@ void uSynergyUpdateClipData(uSynergyContext *context, enum uSynergyClipboardId i
 	memmove(buf, data, len);
 	/* Synergy 3 servers reply EBAD to a grab sent before the first screen
 	 * enter (sequence number still 0), so defer it until CINN arrives */
-	if (!context->m_hasReceivedHello || !context->m_sequenceNumber) {
+	if (context->m_clipTextOnly || !context->m_hasReceivedHello || !context->m_sequenceNumber) {
 		context->m_clipGrabPending[id] = true;
 		return;
 	}
