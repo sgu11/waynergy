@@ -1,0 +1,409 @@
+#!/usr/bin/env python3
+"""BlueZ pairing and Waynergy's per-session Bluetooth transport."""
+
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shutil
+import signal
+import socket
+import ssl
+import subprocess
+import sys
+import tempfile
+import time
+
+import dbus
+import dbus.service
+from dbus.mainloop.glib import DBusGMainLoop
+from gi.repository import GLib
+
+BLUEZ = "org.bluez"
+ADAPTER = BLUEZ + ".Adapter1"
+DEVICE = BLUEZ + ".Device1"
+AGENT = BLUEZ + ".Agent1"
+PROPS = "org.freedesktop.DBus.Properties"
+AGENT_PATH = "/org/sgu11/waynergy/PairingAgent"
+SERVICE = "waynergy.service"
+BRIDGE = "waynergy-rfcomm.service"
+PORT = 24801
+ADDRESS = re.compile(r"(?:[0-9A-F]{2}:){5}[0-9A-F]{2}\Z")
+
+
+class Failure(RuntimeError):
+    pass
+
+
+class Rejected(dbus.DBusException):
+    _dbus_error_name = "org.bluez.Error.Rejected"
+
+
+def emit(event, **data):
+    print(json.dumps({"event": event, **data}), flush=True)
+
+
+def display_name(props):
+    name = str(props.get("Name") or props.get("Alias") or "")
+    return " ".join(name.split())
+
+
+def bluez(bus):
+    return dbus.Interface(bus.get_object(BLUEZ, "/"), "org.freedesktop.DBus.ObjectManager")
+
+
+def bonded_hosts(bus):
+    peers = []
+    for interfaces in bluez(bus).GetManagedObjects().values():
+        device = interfaces.get(DEVICE)
+        if not device or not device.get("Paired") or not device.get("Bonded"):
+            continue
+        address = str(device.get("Address", ""))
+        name = display_name(device)
+        major_class = int(device.get("Class", 0)) & 0x1f00
+        if major_class in (0, 0x0100) and ADDRESS.fullmatch(address) and name:
+            peers.append((name, address))
+    peers.sort()
+    counts = {}
+    for name, address in peers:
+        counts[name] = counts.get(name, 0) + 1
+        yield {"name": name if counts[name] == 1 else f"{name} ({counts[name]})", "id": address}
+
+
+class PairingAgent(dbus.service.Object):
+    def __init__(self, bus, adapter, loop):
+        super().__init__(bus, AGENT_PATH)
+        self.bus = bus
+        self.adapter = adapter
+        self.loop = loop
+        self.owner = bus.get_name_owner(BLUEZ)
+        self.pin = "".join(secrets.choice("0123456789") for _ in range(16))
+        self.device = None
+        self.pending = None
+
+    @dbus.service.method(AGENT, in_signature="o", out_signature="s", sender_keyword="sender",
+                         async_callbacks=("accept", "reject"))
+    def RequestPinCode(self, device, accept, reject, sender):
+        if sender != self.owner or self.device or not str(device).startswith(self.adapter + "/dev_"):
+            reject(Rejected("Unexpected pairing request"))
+            return
+        props = dbus.Interface(self.bus.get_object(BLUEZ, device), PROPS).GetAll(DEVICE)
+        name = display_name(props)
+        if not name:
+            reject(Rejected("Unnamed pairing peer"))
+            return
+        self.device = device
+        self.pending = (accept, reject)
+        emit("request", name=name)
+
+    @dbus.service.method(AGENT, in_signature="o", out_signature="", sender_keyword="sender")
+    def RequestAuthorization(self, device, sender):
+        raise Rejected("PIN authorization is required")
+
+    @dbus.service.method(AGENT, in_signature="ou", out_signature="", sender_keyword="sender")
+    def RequestConfirmation(self, device, passkey, sender):
+        raise Rejected("This pairing session uses the one-time PIN")
+
+    @dbus.service.method(AGENT, in_signature="os", out_signature="", sender_keyword="sender")
+    def AuthorizeService(self, device, uuid, sender):
+        raise Rejected("Pairing does not authorize a service")
+
+    @dbus.service.method(AGENT, in_signature="", out_signature="", sender_keyword="sender")
+    def Cancel(self, sender):
+        if sender == self.owner:
+            self.pending = None
+            self.device = None
+            emit("cancelled")
+            self.loop.quit()
+
+    @dbus.service.method(AGENT, in_signature="", out_signature="", sender_keyword="sender")
+    def Release(self, sender):
+        if sender == self.owner:
+            self.loop.quit()
+
+    def read_command(self, source, condition):
+        command = sys.stdin.readline().strip()
+        if command == "accept" and self.pending:
+            accept, _ = self.pending
+            self.pending = None
+            accept(self.pin)
+        elif command in ("reject", "cancel", ""):
+            self.reject_pending()
+            self.loop.quit()
+            return False
+        return True
+
+    def reject_pending(self):
+        if self.pending:
+            _, reject = self.pending
+            self.pending = None
+            reject(Rejected("Pairing window closed"))
+
+    def changed(self, interface, changed, invalidated, path):
+        if path != self.device or interface != DEVICE or not {"Paired", "Bonded"}.intersection(changed):
+            return
+        props = dbus.Interface(self.bus.get_object(BLUEZ, path), PROPS).GetAll(DEVICE)
+        if props.get("Paired") and props.get("Bonded"):
+            emit("paired", name=display_name(props))
+            self.loop.quit()
+
+
+def pair(bus):
+    adapters = [
+        (str(path), interfaces[ADAPTER]) for path, interfaces in bluez(bus).GetManagedObjects().items()
+        if ADAPTER in interfaces and interfaces[ADAPTER].get("Powered")
+    ]
+    if not adapters:
+        raise Failure("noAdapter")
+    if len(adapters) != 1:
+        raise Failure("multipleAdapters")
+    path, initial = adapters[0]
+    adapter = dbus.Interface(bus.get_object(BLUEZ, path), PROPS)
+    manager = dbus.Interface(bus.get_object(BLUEZ, "/org/bluez"), BLUEZ + ".AgentManager1")
+    loop = GLib.MainLoop()
+    agent = PairingAgent(bus, path, loop)
+    manager.RegisterAgent(AGENT_PATH, "KeyboardDisplay")
+    changed = []
+    try:
+        manager.RequestDefaultAgent(AGENT_PATH)
+        for prop in ("Pairable", "Discoverable"):
+            if not initial[prop]:
+                timeout = prop + "Timeout"
+                if timeout in initial:
+                    adapter.Set(ADAPTER, timeout, dbus.UInt32(90))
+                    changed.append(timeout)
+                adapter.Set(ADAPTER, prop, dbus.Boolean(True))
+                changed.append(prop)
+        bus.add_signal_receiver(agent.changed, "PropertiesChanged", PROPS, BLUEZ, path_keyword="path")
+        GLib.io_add_watch(sys.stdin, GLib.PRIORITY_DEFAULT, GLib.IO_IN | GLib.IO_HUP, agent.read_command)
+        GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, loop.quit)
+        def expire():
+            emit("expired")
+            loop.quit()
+            return False
+
+        GLib.timeout_add_seconds(90, expire)
+        emit("ready", name=display_name(initial), pin=agent.pin)
+        loop.run()
+    finally:
+        try:
+            agent.reject_pending()
+        finally:
+            for prop in reversed(changed):
+                try:
+                    adapter.Set(ADAPTER, prop, initial[prop])
+                except dbus.DBusException:
+                    pass
+            try:
+                manager.UnregisterAgent(AGENT_PATH)
+            except dbus.DBusException:
+                pass
+
+
+def run(*args, checked=True):
+    return subprocess.run(args, check=checked, capture_output=True, text=True, timeout=10)
+
+
+def systemctl(*args, checked=True):
+    return run("systemctl", "--user", *args, checked=checked).stdout.strip()
+
+
+def executable(name):
+    sibling = Path(__file__).with_name(name)
+    return shutil.which(name) or (str(sibling) if os.access(sibling, os.X_OK) else None)
+
+
+def wait_for(check, key, seconds=8):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if check():
+            return
+        time.sleep(0.2)
+    raise Failure(key)
+
+
+def read_server_pin(config):
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+    certificate = config / "tls/cert"
+    if certificate.is_file():
+        context.load_cert_chain(certificate)
+    try:
+        with socket.create_connection(("127.0.0.1", PORT), timeout=6) as tcp:
+            with context.wrap_socket(tcp) as tls:
+                def read_exact(size):
+                    data = bytearray()
+                    while len(data) < size:
+                        chunk = tls.recv(size - len(data))
+                        if not chunk:
+                            raise Failure("bridgeConnection")
+                        data.extend(chunk)
+                    return data
+
+                size = int.from_bytes(read_exact(4), "big")
+                if size != 11 or read_exact(size)[:7] not in (b"Synergy", b"Barrier"):
+                    raise Failure("bridgeConnection")
+                return "SHA256:" + hashlib.sha256(tls.getpeercert(binary_form=True)).hexdigest().upper()
+    except OSError as error:
+        raise Failure("bridgeConnection") from error
+
+
+def connect(bus, runtime, peer):
+    host = next((entry["name"] for entry in bonded_hosts(bus) if entry["id"] == peer), None)
+    if host is None:
+        raise Failure("notBonded")
+    env = runtime / "waynergy.env"
+    if env.exists():
+        raise Failure("selectNetworkFirst")
+    bridge = executable("deskflow-rfcomm")
+    controller = executable("waynergy-ctl")
+    if not bridge or not controller:
+        raise Failure("bridgeMissing")
+    if "WAYNERGY_RFCOMM_ARGS" not in systemctl("cat", SERVICE):
+        raise Failure("unitNeedsUpdate")
+    if systemctl("is-active", BRIDGE, checked=False) == "active" or run("ss", "-H", "-ltn", f"sport = :{PORT}").stdout:
+        raise Failure("bridgeBusy")
+
+    config = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "waynergy"
+    if not (config / "config.ini").is_file():
+        raise Failure("configurationMissing")
+    was_active = systemctl("is-active", SERVICE, checked=False) == "active"
+    bridge_started = False
+    profile = None
+    try:
+        run("systemd-run", "--user", "--quiet", "--collect", "--unit=" + BRIDGE,
+            "--property=Restart=on-failure", "--property=RestartSec=2s", bridge, peer)
+        bridge_started = True
+
+        def bridge_ready():
+            pid = systemctl("show", "-P", "MainPID", BRIDGE, checked=False)
+            listeners = run("ss", "-H", "-ltnp", f"sport = :{PORT}").stdout
+            return pid.isdecimal() and pid != "0" and f"pid={pid}," in listeners and f"127.0.0.1:{PORT}" in listeners
+
+        wait_for(bridge_ready, "bridgeConnection")
+        actual = read_server_pin(config)
+        trust = config / "tls/bluetooth" / peer
+        already_trusted = trust.is_file()
+        if already_trusted and trust.read_text().strip().upper() != actual.upper():
+            raise Failure("pinMismatch")
+
+        profile = Path(tempfile.mkdtemp(prefix="profile-", dir=runtime))
+        (profile / "tls/hash").mkdir(parents=True)
+        for item in ("config.ini", "config.ini.d", "tls/cert"):
+            source = config / item
+            if source.exists():
+                (profile / item).symlink_to(source)
+        (profile / "tls/hash/127.0.0.1").write_text(actual + "\n")
+        (runtime / "host").write_text(host + "\n")
+        temporary = runtime / "waynergy.env.new"
+        temporary.write_text(f'WAYNERGY_CONF_PATH="{profile}"\nWAYNERGY_RFCOMM_ARGS="-c 127.0.0.1 -p {PORT} -e"\n')
+        temporary.replace(env)
+        systemctl("reset-failed", SERVICE, checked=False)
+        systemctl("restart", SERVICE)
+        connected_socket = ""
+        connected_since = 0
+
+        def waynergy_ready():
+            nonlocal connected_socket, connected_since
+            candidate = ""
+            if run(controller, "state", checked=False).returncode == 0:
+                pid = systemctl("show", "-P", "MainPID", SERVICE, checked=False)
+                rows = run("ss", "-Htnp", "state", "established", f"dport = :{PORT}").stdout.splitlines()
+                candidate = next((row.split()[2] for row in rows if f"pid={pid}," in row), "")
+            now = time.monotonic()
+            if candidate != connected_socket:
+                connected_socket, connected_since = candidate, now
+            return bool(candidate) and now - connected_since >= 1.5
+
+        wait_for(waynergy_ready, "waynergyConnection", seconds=11)
+        if not already_trusted:
+            trust.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(mode="w", dir=trust.parent, delete=False) as output:
+                output.write(actual + "\n")
+                pending_pin = Path(output.name)
+            try:
+                pending_pin.replace(trust)
+            finally:
+                pending_pin.unlink(missing_ok=True)
+        emit("connected", name=host)
+    except BaseException:
+        if env.exists():
+            env.unlink()
+            if was_active:
+                systemctl("restart", SERVICE, checked=False)
+            else:
+                systemctl("stop", SERVICE, checked=False)
+        (runtime / "host").unlink(missing_ok=True)
+        (runtime / "waynergy.env.new").unlink(missing_ok=True)
+        if profile:
+            shutil.rmtree(profile)
+        if bridge_started:
+            systemctl("stop", BRIDGE, checked=False)
+        raise
+
+
+def network(runtime):
+    env = runtime / "waynergy.env"
+    if not env.exists():
+        emit("network")
+        return
+    saved = env.read_text()
+    env.unlink()
+    try:
+        systemctl("try-restart", SERVICE)
+    except (Failure, subprocess.SubprocessError):
+        env.write_text(saved)
+        systemctl("try-restart", SERVICE, checked=False)
+        raise
+    systemctl("stop", BRIDGE, checked=False)
+    (runtime / "host").unlink(missing_ok=True)
+    for path in runtime.glob("profile-*"):
+        shutil.rmtree(path)
+    emit("network")
+
+
+def interrupted(signum, frame):
+    raise Failure("operationFailed")
+
+
+def main():
+    command, *args = sys.argv[1:] or [""]
+    DBusGMainLoop(set_as_default=True)
+    if command in ("list", "pair", "connect"):
+        bus = dbus.SystemBus()
+    if command == "list" and not args:
+        emit("devices", devices=list(bonded_hosts(bus)))
+    elif ((command in ("pair", "network") and not args)
+          or (command == "connect" and len(args) == 1 and ADDRESS.fullmatch(args[0]))):
+        runtime = Path(os.environ["XDG_RUNTIME_DIR"]) / "waynergy-bluetooth"
+        runtime.mkdir(mode=0o700, exist_ok=True)
+        with (runtime / ("pair.lock" if command == "pair" else "lock")).open("w") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as error:
+                raise Failure("busy") from error
+            if command == "pair":
+                pair(bus)
+            else:
+                signal.signal(signal.SIGTERM, interrupted)
+                if command == "connect":
+                    connect(bus, runtime, args[0])
+                else:
+                    network(runtime)
+    else:
+        raise Failure("invalidCommand")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Failure as error:
+        emit("error", reason=str(error))
+        sys.exit(1)
+    except (dbus.DBusException, OSError, subprocess.SubprocessError, ValueError, KeyError):
+        emit("error", reason="operationFailed")
+        sys.exit(1)

@@ -157,6 +157,11 @@ info() {
   fi
   debounce_supported && supported=true
   [[ -f "$TLSDIR/hash/$host" ]] && pinned=true
+  local bluetooth_host="" bluetooth_root="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/waynergy-bluetooth"
+  if [[ -f "$bluetooth_root/waynergy.env" && -r "$bluetooth_root/host" ]]; then
+    IFS= read -r bluetooth_host < "$bluetooth_root/host"
+    [[ -n "$bluetooth_host" ]] && pinned=true
+  fi
   # 명령행 -L 이 있으면 그 값이 우선이고, 없으면 config 의 log/level 을 쓴다.
   local level_arg='-L[[:space:]]+(none|error|warn|info|debugsyn|debug|[0-6])([[:space:];}]|$)'
   [[ "${unit[ExecStart]-}" =~ $level_arg ]] && level=${BASH_REMATCH[1]}
@@ -170,10 +175,15 @@ info() {
   json_string subState "${unit[SubState]-}"; printf ','
   json_string since "${unit[ActiveEnterTimestamp]-}"; printf ','
   json_string host "$host"; printf ','
+  json_string bluetoothHost "$bluetooth_host"; printf ','
   json_string port "${config[port]-24800}"; printf ','
   json_string wheelDebounceMs "${config[mouse.wheel_debounce_ms]-}"; printf ','
   json_string wheelMult "${config[wlr.wheel_mult]-}"; printf ','
   json_string keymapOffset "$(effective_keymap_offset)"; printf ','
+  if [[ -n "$bluetooth_host" ]]; then
+    config[tls.enable]=true
+    config[tls.tofu]=false
+  fi
   json_string tls "${config[tls.enable]-}"; printf ','
   json_string tofu "${config[tls.tofu]-}"; printf ','
   json_string logLevel "$level"

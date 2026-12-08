@@ -83,7 +83,7 @@ plugin_dir="$config_dir/omarchy/plugins/sgu11.waynergy"
 tls_dir="$waynergy_dir/tls"
 
 if $install_packages; then
-  omarchy pkg add wl-clipboard
+  omarchy pkg add wl-clipboard python-dbus python-gobject
   if $use_aur; then
     omarchy pkg aur add waynergy
   else
@@ -134,11 +134,15 @@ install -m 644 "$repo_dir/systemd/waynergy.service" "$service_dir/waynergy.servi
 install -m 644 "$repo_dir/systemd/waynergy-display-watch.service" \
   "$service_dir/waynergy-display-watch.service"
 install -m 755 "$repo_dir/scripts/waynergy-ctl" "${XDG_BIN_HOME:-$HOME/.local/bin}/waynergy-ctl"
+install -m 755 "$repo_dir/scripts/waynergy-bluetooth" "${XDG_BIN_HOME:-$HOME/.local/bin}/waynergy-bluetooth"
 install -m 755 "$repo_dir/scripts/waynergy-display-watch" \
   "${XDG_BIN_HOME:-$HOME/.local/bin}/waynergy-display-watch"
 install -m 644 "$repo_dir/omarchy-plugin/sgu11.waynergy/manifest.json" "$plugin_dir/manifest.json"
 install -m 644 "$repo_dir/omarchy-plugin/sgu11.waynergy/Waynergy.qml" "$plugin_dir/Waynergy.qml"
 install -m 644 "$repo_dir/omarchy-plugin/sgu11.waynergy/DeskflowIcon.qml" "$plugin_dir/DeskflowIcon.qml"
+install -m 644 "$repo_dir/omarchy-plugin/sgu11.waynergy/BluetoothControls.qml" "$plugin_dir/BluetoothControls.qml"
+install -D -m 644 "$repo_dir/omarchy-plugin/sgu11.waynergy/i18n/en.json" "$plugin_dir/i18n/en.json"
+install -D -m 644 "$repo_dir/omarchy-plugin/sgu11.waynergy/i18n/ko.json" "$plugin_dir/i18n/ko.json"
 
 systemctl --user daemon-reload
 omarchy plugin validate "$plugin_dir"

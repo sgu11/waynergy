@@ -201,6 +201,42 @@ process. Keep the wrapper only if startup produces a reproducible failure that
 Waynergy cannot recover from; otherwise it adds a second retry layer without a
 benefit.
 
+## Deskflow over Bluetooth RFCOMM
+
+Select **Pair a server** in the Waynergy panel to show a one-time PIN. In
+Deskflow server mode, open **Edit → Bluetooth clients**, find the Linux
+computer, and enter the PIN. Approve the named Windows computer in Waynergy.
+In Deskflow, start Bluetooth for that client, then connect to the paired
+server by name in the panel. **Use network** restores the normal profile.
+
+Build the Linux helper from Deskflow's `tools/rfcomm` and install
+`deskflow-rfcomm` on the executable path used by the shell. The integration
+installer installs the Waynergy helper and the updated systemd unit. The
+Python helper uses `python-dbus`, `python-gobject`, and BlueZ.
+
+The selected Bluetooth route is stored in the user runtime directory. The helper
+enrolls the Deskflow TLS fingerprint on the first successful connection
+through the authenticated Bluetooth link and reuses it for that bonded
+device. The original network profile and its trust files are kept in place.
+
+The bridge's Linux listener uses loopback port 24801 internally.
+
+For a cutover test, prepare a temporary Waynergy configuration root with the
+existing configuration and screen name. Include the client certificate when
+configured. Use the verified Deskflow fingerprint at `tls/hash/127.0.0.1`
+in that root. Stop the running Waynergy instance to avoid duplicate screen
+registration, then run the test instance in the graphical session:
+
+```bash
+WAYNERGY_CONF_PATH=/path/to/test-profile waynergy \
+  -c 127.0.0.1 -p 24801 -N '<existing screen name>' -e
+```
+
+Success means Waynergy registers, receives keepalives, and has a TCP connection
+to the loopback listener. Stopping the bridge should drop that session.
+Restart the bridge and check for a fresh registration. After the test, stop
+the test instance and start the original `waynergy.service`.
+
 ## Troubleshooting
 
 Run read-only checks first:

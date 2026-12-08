@@ -33,7 +33,7 @@ Panel {
   property var statusAction: null
   property bool readingStatus: false
   property bool refreshPending: false
-  property int cursorIndex: 0          // 0 = 서비스, 1 = 자동 시작, 2 = 디바운스, 3 = 휠 배수
+  property int cursorIndex: 0
   property int wheelChoiceIndex: 0
   property bool cursorActive: false
 
@@ -47,6 +47,7 @@ Panel {
   readonly property bool debounceEnabled: action && action.kind === "debounce" ? action.value : debounceMs > 0
   readonly property string wheelMult: action && action.kind === "wheel" ? action.value : (info.wheelMult || "1")
   readonly property string server: {
+    if (info.bluetoothHost) return info.bluetoothHost
     const host = info.host || "?"
     return (host.includes(":") ? "[" + host + "]" : host) + ":" + (info.port || "?")
   }
@@ -123,7 +124,7 @@ Panel {
   }
 
   function runAction(kind, value, args) {
-    if (!installed || action !== null) return
+    if (!installed || action !== null || bluetooth.busy) return
     action = { kind: kind, value: value }
     actionProc.command = ["waynergy-ctl"].concat(args)
     actionProc.running = true
@@ -153,7 +154,7 @@ Panel {
   function moveCursor(dx, dy) {
     cursorActive = true
     if (dy !== 0) {
-      cursorIndex = Math.max(0, Math.min(3, cursorIndex + dy))
+      cursorIndex = Math.max(0, Math.min(4, cursorIndex + dy))
       if (cursorIndex === 3) wheelChoiceIndex = Math.max(0, ["1", "2", "3"].indexOf(wheelMult))
     } else if (cursorIndex === 3 && dx !== 0) {
       wheelChoiceIndex = Math.max(0, Math.min(2, wheelChoiceIndex + dx))
@@ -164,7 +165,8 @@ Panel {
     if (cursorIndex === 0) toggleService()
     else if (cursorIndex === 1) toggleAutostart()
     else if (cursorIndex === 2) toggleDebounce()
-    else setWheelMult(String(wheelChoiceIndex + 1))
+    else if (cursorIndex === 3) setWheelMult(String(wheelChoiceIndex + 1))
+    else bluetooth.focusConnect()
   }
 
   onOpenedChanged: if (opened) {
@@ -431,6 +433,24 @@ Panel {
                 }
               }
             }
+          }
+
+          PanelSeparator {
+            visible: root.installed
+            foreground: root.foreground
+          }
+
+          BluetoothControls {
+            id: bluetooth
+            visible: root.installed
+            width: parent.width
+            foreground: root.foreground
+            fontFamily: root.fontFamily
+            panelOpen: root.opened && root.installed
+            currentHost: root.info.bluetoothHost || ""
+            locked: root.action !== null
+            hasCursor: root.cursorActive && root.cursorIndex === 4
+            onTransportChanged: root.refresh()
           }
 
           PanelSeparator {

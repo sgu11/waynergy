@@ -7,7 +7,8 @@ ConditionEnvironment=WAYLAND_DISPLAY
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/waynergy
+EnvironmentFile=-%t/waynergy-bluetooth/waynergy.env
+ExecStart=/usr/bin/waynergy $WAYNERGY_RFCOMM_ARGS
 Restart=always
 RestartSec=3
 Environment=XDG_RUNTIME_DIR=%t
